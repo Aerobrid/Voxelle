@@ -130,27 +130,10 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
         <Planned label="Remove filler words" hint="Optional cleanup, off by default" />
       </div>
 
-      <div className="group__title">Privacy & storage</div>
+      <div className="group__title">History</div>
       <div className="group">
-        <Row label="Keep a history" hint="When off, transcripts are never stored">
-          <Switch label="Keep a history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
-        </Row>
-        <Row label="Delete history automatically" hint="Removes older entries at startup and after each dictation">
-          <Select
-            label="Delete history automatically"
-            value={s.retentionDays == null ? "" : String(s.retentionDays)}
-            onChange={(v) => save({ retentionDays: v === "" ? null : Number(v) })}
-            options={[
-              { value: "", label: "Never" },
-              { value: "1", label: "After 1 day" },
-              { value: "7", label: "After 7 days" },
-              { value: "30", label: "After 30 days" },
-              { value: "90", label: "After 90 days" },
-            ]}
-          />
-        </Row>
-        <Row label="Offline mode" hint="Blocks all optional network access. Always on in this version.">
-          <Switch label="Offline mode" checked={s.offlineMode} disabled />
+        <Row label="Save transcript history" hint="When off, transcripts are typed directly and never stored to disk">
+          <Switch label="Save transcript history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
         </Row>
       </div>
 

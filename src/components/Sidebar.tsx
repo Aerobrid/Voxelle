@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { NAV_ITEMS, useAppStore, type SectionId } from "../state/store";
 import { IconChevron, IconHistory, IconHome, IconModels, IconSettings, IconStats } from "./Icons";
-import { PrivacyChip } from "./PrivacyChip";
 
 const ICONS: Partial<Record<SectionId, ReactNode>> = {
   dashboard: <IconHome />,
@@ -49,10 +48,6 @@ export function Sidebar() {
         ))}
 
       <div className="side__spacer" />
-      <div className="side__footer">
-        <PrivacyChip locality="local" />
-        <span>Offline · nothing leaves this device</span>
-      </div>
     </nav>
   );
 }
