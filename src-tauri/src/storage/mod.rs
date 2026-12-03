@@ -26,7 +26,7 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub model_dir: Option<String>,
     pub selected_speech_model_id: Option<String>,
-    pub toggle_hotkey: String,
+    pub toggle_hotkey: Option<String>,
     pub push_to_talk_hotkey: Option<String>,
     pub cancel_hotkey: Option<String>,
     pub offline_mode: bool,
@@ -48,7 +48,7 @@ impl Default for Settings {
             close_to_tray: true,
             model_dir: None,
             selected_speech_model_id: None,
-            toggle_hotkey: "Ctrl+Shift+Space".into(),
+            toggle_hotkey: Some("Ctrl+Shift+Space".into()),
             push_to_talk_hotkey: Some("RightCtrl".into()),
             cancel_hotkey: Some("Escape".into()),
             offline_mode: true, // offline by default

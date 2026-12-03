@@ -121,7 +121,7 @@ export interface Settings {
   closeToTray: boolean; // closing the window keeps Voxelle running in the tray
   modelDir: string | null;
   selectedSpeechModelId: string | null;
-  toggleHotkey: string;
+  toggleHotkey: string | null;
   pushToTalkHotkey: string | null;
   cancelHotkey: string | null;
   offlineMode: boolean; // true = block all optional network

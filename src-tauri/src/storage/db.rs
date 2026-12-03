@@ -265,12 +265,12 @@ mod tests {
         {
             let s = Store::open(&path).unwrap();
             let mut st = Settings::default();
-            st.toggle_hotkey = "F9".into();
+            st.toggle_hotkey = Some("F9".into());
             s.save_settings(&st).unwrap();
             s.insert_history(&entry("h1", "2026-10-14T10:00:00+00:00", "kept")).unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.load_settings().unwrap().unwrap().toggle_hotkey, "F9");
+        assert_eq!(s.load_settings().unwrap().unwrap().toggle_hotkey.as_deref(), Some("F9"));
         assert_eq!(s.list_history().unwrap()[0].raw_transcript, "kept");
         drop(s);
         let _ = std::fs::remove_dir_all(dir);

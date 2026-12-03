@@ -432,8 +432,7 @@ pub struct Bindings {
 /// consistently. Invalid strings are left alone (validation reports them).
 pub fn canonicalize(s: &mut crate::storage::Settings) {
     let canon = |v: &str| parse_binding(v).map(|b| format_binding(&b)).unwrap_or_else(|_| v.to_string());
-    s.toggle_hotkey = canon(&s.toggle_hotkey);
-    for v in [&mut s.push_to_talk_hotkey, &mut s.cancel_hotkey].into_iter().flatten() {
+    for v in [&mut s.toggle_hotkey, &mut s.push_to_talk_hotkey, &mut s.cancel_hotkey].into_iter().flatten() {
         *v = canon(v);
     }
 }
@@ -448,11 +447,8 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
         Some(x) => parse_binding(x).is_ok_and(|b| check_allowed(&b, role).is_ok()),
     };
     let mut changed = Vec::new();
-    if !ok(&Some(s.toggle_hotkey.clone()), Role::Toggle) {
-        changed.push(format!("{}: {} → {}", Role::Toggle.label(), s.toggle_hotkey, defaults.toggle_hotkey));
-        s.toggle_hotkey = defaults.toggle_hotkey.clone();
-    }
     let mut optional = [
+        (Role::Toggle, &mut s.toggle_hotkey, defaults.toggle_hotkey.clone(), false),
         (Role::PushToTalk, &mut s.push_to_talk_hotkey, defaults.push_to_talk_hotkey.clone(), false),
         (Role::Cancel, &mut s.cancel_hotkey, defaults.cancel_hotkey.clone(), false),
     ];
@@ -465,9 +461,12 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
     }
     // A default can collide with a shortcut the user kept: turn the reset ones off instead, and as
     // a last resort every optional shortcut (the hands-free one always stays usable).
-    let (ptt_reset, cancel_reset) = (optional[0].3, optional[1].3);
+    let (toggle_reset, ptt_reset, cancel_reset) = (optional[0].3, optional[1].3, optional[2].3);
     let collides = |s: &crate::storage::Settings| Bindings::from_settings(s).is_err();
     if collides(s) {
+        if toggle_reset {
+            s.toggle_hotkey = None;
+        }
         if ptt_reset {
             s.push_to_talk_hotkey = None;
         }
@@ -477,12 +476,12 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
     }
     if collides(s) {
         let parsed = |v: &Option<String>| v.as_deref().and_then(|x| parse_binding(x).ok());
-        let toggle = parse_binding(&s.toggle_hotkey).ok();
-        if parsed(&s.push_to_talk_hotkey) == toggle {
+        let toggle = parsed(&s.toggle_hotkey);
+        if parsed(&s.push_to_talk_hotkey) == toggle && toggle.is_some() {
             s.push_to_talk_hotkey = None;
         }
         let cancel = parsed(&s.cancel_hotkey);
-        if cancel == toggle || cancel == parsed(&s.push_to_talk_hotkey) {
+        if (cancel == toggle || cancel == parsed(&s.push_to_talk_hotkey)) && cancel.is_some() {
             s.cancel_hotkey = None;
         }
     }
@@ -502,7 +501,7 @@ impl Bindings {
             }
         };
         let b = Self {
-            toggle: parse(Role::Toggle, &Some(s.toggle_hotkey.clone()))?,
+            toggle: parse(Role::Toggle, &s.toggle_hotkey)?,
             push_to_talk: parse(Role::PushToTalk, &s.push_to_talk_hotkey)?,
             cancel: parse(Role::Cancel, &s.cancel_hotkey)?,
         };
@@ -925,7 +924,7 @@ mod tests {
     #[test]
     fn same_toggle_and_ptt_is_rejected() {
         let s = crate::storage::Settings {
-            toggle_hotkey: "F9".into(),
+            toggle_hotkey: Some("F9".into()),
             push_to_talk_hotkey: Some("f9".into()),
             ..Default::default()
         };
@@ -1097,13 +1096,13 @@ mod tests {
     #[test]
     fn canonicalizes_saved_shortcuts() {
         let mut s = crate::storage::Settings {
-            toggle_hotkey: "ctrl+space".into(),
+            toggle_hotkey: Some("ctrl+space".into()),
             push_to_talk_hotkey: Some("Ctrl+z".into()),
             cancel_hotkey: Some("not a key".into()),
             ..Default::default()
         };
         canonicalize(&mut s);
-        assert_eq!(s.toggle_hotkey, "Ctrl+Space");
+        assert_eq!(s.toggle_hotkey.as_deref(), Some("Ctrl+Space"));
         assert_eq!(s.push_to_talk_hotkey.as_deref(), Some("Ctrl+Z"));
         assert_eq!(s.cancel_hotkey.as_deref(), Some("not a key"), "invalid text is left for validation");
     }
@@ -1164,7 +1163,7 @@ mod tests {
     #[test]
     fn any_two_roles_sharing_keys_are_rejected() {
         let mut s = crate::storage::Settings::default();
-        s.cancel_hotkey = Some(s.toggle_hotkey.clone());
+        s.cancel_hotkey = s.toggle_hotkey.clone();
         let err = Bindings::from_settings(&s).unwrap_err();
         assert!(err.contains("hands-free") && err.contains("cancel"), "{err}");
     }
@@ -1172,12 +1171,12 @@ mod tests {
     #[test]
     fn repair_resets_refused_shortcuts_and_keeps_the_rest() {
         let mut s = crate::storage::Settings::default();
-        s.toggle_hotkey = "Left".into();
+        s.toggle_hotkey = Some("Left".into());
         s.push_to_talk_hotkey = Some("Ctrl+Win".into());
         s.cancel_hotkey = Some("A".into());
         let changed = repair(&mut s);
         assert_eq!(changed.len(), 2);
-        assert_eq!(s.toggle_hotkey, "Ctrl+Shift+Space");
+        assert_eq!(s.toggle_hotkey.as_deref(), Some("Ctrl+Shift+Space"));
         assert_eq!(s.push_to_talk_hotkey.as_deref(), Some("Ctrl+Win"));
         assert_eq!(s.cancel_hotkey.as_deref(), Some("Escape"));
         assert!(Bindings::from_settings(&s).is_ok());
@@ -1186,12 +1185,12 @@ mod tests {
     #[test]
     fn repair_turns_off_a_reset_shortcut_that_would_collide() {
         let mut s = crate::storage::Settings::default();
-        s.toggle_hotkey = "Escape".into(); // refused for hands-free; user-kept below
+        s.toggle_hotkey = Some("Escape".into()); // refused for hands-free; user-kept below
         s.push_to_talk_hotkey = Some("Ctrl+Shift+Space".into()); // the hands-free default
         let changed = repair(&mut s);
         assert_eq!(changed.len(), 1);
         assert!(Bindings::from_settings(&s).is_ok());
-        assert_eq!(s.toggle_hotkey, "Ctrl+Shift+Space");
+        assert_eq!(s.toggle_hotkey.as_deref(), Some("Ctrl+Shift+Space"));
         assert_eq!(s.push_to_talk_hotkey, None, "only the colliding shortcut is turned off");
         assert_eq!(s.cancel_hotkey.as_deref(), Some("Escape"));
     }

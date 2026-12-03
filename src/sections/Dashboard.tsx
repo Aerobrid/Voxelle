@@ -154,10 +154,14 @@ export function Dashboard() {
             {settings.pushToTalkHotkey && (
               <>
                 Hold <KeyChips shortcut={settings.pushToTalkHotkey} /> in any app
-                <span className="faint">·</span>
+                {settings.toggleHotkey && <span className="faint">·</span>}
               </>
             )}
-            press <KeyChips shortcut={settings.toggleHotkey} /> for hands-free
+            {settings.toggleHotkey ? (
+              <>press <KeyChips shortcut={settings.toggleHotkey} /> for hands-free</>
+            ) : !settings.pushToTalkHotkey ? (
+              <>Click the orb to dictate, or configure a shortcut in Settings</>
+            ) : null}
           </p>
         ) : null}
         {snapshot.message && <p className="hero__msg muted">{snapshot.message}</p>}

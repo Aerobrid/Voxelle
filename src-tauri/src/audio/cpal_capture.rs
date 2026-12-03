@@ -183,24 +183,44 @@ fn run_service(rx: mpsc::Receiver<Cmd>) {
 }
 
 fn open_stream(device_id: Option<&str>, shared: &Arc<Shared>) -> Result<(cpal::Stream, u32), AudioError> {
-    let device = pick_device(device_id)?;
-    let supported = device.default_input_config().map_err(map_err)?;
-    let config: cpal::StreamConfig = supported.config();
-    let s = shared.clone();
-    let stream = match supported.sample_format() {
-        SampleFormat::F32 => build_stream::<f32>(&device, &config, s),
-        SampleFormat::I16 => build_stream::<i16>(&device, &config, s),
-        SampleFormat::U16 => build_stream::<u16>(&device, &config, s),
-        SampleFormat::I32 => build_stream::<i32>(&device, &config, s),
-        SampleFormat::I8 => build_stream::<i8>(&device, &config, s),
-        SampleFormat::U8 => build_stream::<u8>(&device, &config, s),
-        SampleFormat::F64 => build_stream::<f64>(&device, &config, s),
-        other => return Err(AudioError::Unavailable(format!("unsupported sample format {other}"))),
+    let try_open = |target_id: Option<&str>| -> Result<(cpal::Stream, u32), AudioError> {
+        let device = pick_device(target_id)?;
+        let supported = device.default_input_config().map_err(map_err)?;
+        let config: cpal::StreamConfig = supported.config();
+        let s = shared.clone();
+        let stream = match supported.sample_format() {
+            SampleFormat::F32 => build_stream::<f32>(&device, &config, s),
+            SampleFormat::I16 => build_stream::<i16>(&device, &config, s),
+            SampleFormat::U16 => build_stream::<u16>(&device, &config, s),
+            SampleFormat::I32 => build_stream::<i32>(&device, &config, s),
+            SampleFormat::I8 => build_stream::<i8>(&device, &config, s),
+            SampleFormat::U8 => build_stream::<u8>(&device, &config, s),
+            SampleFormat::F64 => build_stream::<f64>(&device, &config, s),
+            other => return Err(AudioError::Unavailable(format!("unsupported sample format {other}"))),
+        }
+        .map_err(map_err)?;
+        shared.begin_recording(); // before play(): the first callback already belongs to the recording
+        stream.play().map_err(map_err)?;
+        Ok((stream, config.sample_rate))
+    };
+
+    match try_open(device_id) {
+        Ok(res) => Ok(res),
+        Err(e) => {
+            // Bluetooth devices take a moment to activate Hands-Free AG profile under Windows.
+            // Wait 200ms and retry; if custom device still fails, fall back to default.
+            eprintln!("[voxelle] audio stream init attempt failed ({e:?}); waiting 200ms to retry/fallback...");
+            std::thread::sleep(Duration::from_millis(200));
+            try_open(device_id).or_else(|_| {
+                if device_id.is_some() {
+                    eprintln!("[voxelle] falling back to system default input device");
+                    try_open(None)
+                } else {
+                    Err(e)
+                }
+            })
+        }
     }
-    .map_err(map_err)?;
-    shared.begin_recording(); // before play(): the first callback already belongs to the recording
-    stream.play().map_err(map_err)?;
-    Ok((stream, config.sample_rate))
 }
 
 fn map_err(e: cpal::Error) -> AudioError {
@@ -215,16 +235,27 @@ fn pick_device(device_id: Option<&str>) -> Result<cpal::Device, AudioError> {
     let host = cpal::default_host();
     match device_id {
         Some(id) => {
-            let parsed = id
-                .parse()
-                .map_err(|_| AudioError::NoDevice(format!("invalid device id: {id}")))?;
-            host.device_by_id(&parsed)
-                .ok_or_else(|| AudioError::NoDevice(format!("device not found: {id}")))
+            if let Ok(parsed) = id.parse() {
+                if let Some(dev) = host.device_by_id(&parsed) {
+                    return Ok(dev);
+                }
+            }
+            // Device not found (e.g. bluetooth headset disconnected or turned off).
+            // Fall back to system default microphone so dictation continues smoothly!
+            eprintln!("[voxelle] requested input device {id:?} not found; falling back to default microphone");
+            pick_device(None)
         }
         None => {
-            let default = host
-                .default_input_device()
-                .ok_or_else(|| AudioError::NoDevice("no default microphone".into()))?;
+            // During Bluetooth connection/disconnection, Windows WASAPI can briefly return None.
+            // Retry once after 200ms if not immediately ready.
+            let default = match host.default_input_device() {
+                Some(d) => d,
+                None => {
+                    std::thread::sleep(Duration::from_millis(200));
+                    host.default_input_device()
+                        .ok_or_else(|| AudioError::NoDevice("no default microphone available".into()))?
+                }
+            };
             // Resolve "the default" to the concrete endpoint. cpal opens its virtual default device
             // through ActivateAudioInterfaceAsync, which on the dev machine started failing with
             // RPC_E_CHANGED_MODE after a few recordings and then on every one; the concrete

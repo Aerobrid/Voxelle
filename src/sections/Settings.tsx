@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 import { core } from "../ipc/bridge";
 import type { Settings as SettingsT } from "../ipc/types";
 import { errorText, useCore } from "../state/useCore";
@@ -51,7 +51,23 @@ function Planned({ label, hint }: { label: string; hint: string }) {
 
 function SettingsForm({ initial }: { initial: SettingsT }) {
   const [s, setS] = useState(initial);
-  const [devices] = useCore(() => core.listInputDevices(), []);
+  const [devices, reloadDevices] = useCore(() => core.listInputDevices(), []);
+
+  // Native OS devicechange listener (interrupt-driven via Windows Core Audio / WASAPI)
+  useEffect(() => {
+    const onDeviceChange = () => reloadDevices();
+    const media = typeof navigator !== "undefined" ? navigator.mediaDevices : null;
+    if (media?.addEventListener) {
+      media.addEventListener("devicechange", onDeviceChange);
+    }
+    window.addEventListener("focus", onDeviceChange);
+    return () => {
+      if (media?.removeEventListener) {
+        media.removeEventListener("devicechange", onDeviceChange);
+      }
+      window.removeEventListener("focus", onDeviceChange);
+    };
+  }, [reloadDevices]);
 
   /** Shortcut saves: the recorder dialog shows a refusal itself. */
   const saveShortcut = (patch: Partial<SettingsT>) => core.updateSettings(patch).then(setS);
@@ -63,16 +79,12 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
     <>
 
       <div className="group__title">Shortcuts</div>
-      <p className="group__intro">
-        Click a shortcut, then press the keys you want, including the Windows key. Shortcuts work in
-        every app.
-      </p>
       <div className="group">
         <Row label="Push to talk" hint="Hold to dictate, release to insert">
           <ShortcutRecorder role="pushToTalk" label="Push to talk" value={s.pushToTalkHotkey} allowClear onSave={(v) => saveShortcut({ pushToTalkHotkey: v })} />
         </Row>
         <Row label="Hands-free" hint="Press once to start, again to stop">
-          <ShortcutRecorder role="toggle" label="Hands-free" value={s.toggleHotkey} allowClear={false} onSave={(v) => saveShortcut({ toggleHotkey: v ?? s.toggleHotkey })} />
+          <ShortcutRecorder role="toggle" label="Hands-free" value={s.toggleHotkey} allowClear onSave={(v) => saveShortcut({ toggleHotkey: v })} />
         </Row>
         <Row label="Cancel" hint="Only while dictating — otherwise the key works as usual">
           <ShortcutRecorder role="cancel" label="Cancel" value={s.cancelHotkey} allowClear onSave={(v) => saveShortcut({ cancelHotkey: v })} />
@@ -82,17 +94,25 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
       <div className="group__title">Microphone</div>
       <div className="group">
         <Row label="Input device" hint={devices.status === "error" ? <span className="error">{devices.error}</span> : undefined}>
-          <Select
-            label="Input device"
-            value={s.inputDeviceId ?? ""}
-            onChange={(v) => save({ inputDeviceId: v || null })}
-            options={[
-              { value: "", label: "System default" },
-              ...(devices.status === "ok"
-                ? devices.data.map((d) => ({ value: d.id, label: d.name + (d.isDefault ? " (default)" : "") }))
-                : []),
-            ]}
-          />
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <Select
+              label="Input device"
+              value={s.inputDeviceId ?? ""}
+              onChange={(v) => save({ inputDeviceId: v || null })}
+              options={[
+                { value: "", label: "System default" },
+                ...(devices.status === "ok"
+                  ? devices.data.map((d) => ({ value: d.id, label: d.name + (d.isDefault ? " (default)" : "") }))
+                  : []),
+                ...(s.inputDeviceId && devices.status === "ok" && !devices.data.some((d) => d.id === s.inputDeviceId)
+                  ? [{ value: s.inputDeviceId, label: "Selected device (disconnected)" }]
+                  : []),
+              ]}
+            />
+            <button type="button" className="btn btn--ghost btn--sm" onClick={reloadDevices} title="Rescan audio devices">
+              Rescan
+            </button>
+          </div>
         </Row>
         <Row
           label="Keep microphone ready"
@@ -154,7 +174,6 @@ export function Settings() {
     <div className="page">
       <div className="page__head">
         <h1>Settings</h1>
-        <p className="sub">Every option here does something real; planned ones are labeled.</p>
       </div>
       <Gate q={q}>{(s) => <SettingsForm initial={s} />}</Gate>
     </div>
