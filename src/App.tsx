@@ -8,14 +8,10 @@ import { History } from "./sections/History";
 import { ModelManager } from "./sections/ModelManager";
 import { Settings } from "./sections/Settings";
 import { Stats } from "./sections/Stats";
+import { Translation } from "./sections/Translation";
+import { Vocabulary } from "./sections/Vocabulary";
+import { Assistant } from "./sections/Assistant";
 import { Toasts } from "./components/Toasts";
-import { Planned } from "./sections/Planned";
-
-const PLANNED_NOTES: Record<string, string> = {
-  translation: "Translate spoken dictation locally into another language.",
-  vocabulary: "Word suggestions from your transcripts, local word lists, and local LLM.",
-  assistant: "Local LLM cleanup, voice assistant, and MCP server.",
-};
 
 export default function App() {
   const section = useAppStore((s) => s.section);
@@ -46,9 +42,9 @@ export default function App() {
         {section === "stats" && <Stats />}
         {section === "models" && <ModelManager />}
         {section === "settings" && <Settings />}
-        {section === "translation" && <Planned title="Translation" note={PLANNED_NOTES.translation} />}
-        {section === "vocabulary" && <Planned title="Word Coach" note={PLANNED_NOTES.vocabulary} />}
-        {section === "assistant" && <Planned title="Assistant & MCP" note={PLANNED_NOTES.assistant} />}
+        {section === "translation" && <Translation />}
+        {section === "vocabulary" && <Vocabulary />}
+        {section === "assistant" && <Assistant />}
       </main>
       <Toasts />
     </div>

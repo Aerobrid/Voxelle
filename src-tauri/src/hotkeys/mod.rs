@@ -288,6 +288,8 @@ pub enum Role {
     Toggle,
     PushToTalk,
     Cancel,
+    Translate,
+    Assistant,
 }
 
 impl Role {
@@ -296,6 +298,8 @@ impl Role {
             Role::Toggle => "Hands-free",
             Role::PushToTalk => "Push to talk",
             Role::Cancel => "Cancel",
+            Role::Translate => "Translation",
+            Role::Assistant => "Assistant",
         }
     }
 }
@@ -426,13 +430,24 @@ pub struct Bindings {
     pub toggle: Option<Binding>,
     pub push_to_talk: Option<Binding>,
     pub cancel: Option<Binding>,
+    pub translate: Option<Binding>,
+    pub assistant: Option<Binding>,
 }
 
 /// Rewrite valid shortcut strings in canonical form ("ctrl+z" → "Ctrl+Z") so the UI shows them
 /// consistently. Invalid strings are left alone (validation reports them).
 pub fn canonicalize(s: &mut crate::storage::Settings) {
     let canon = |v: &str| parse_binding(v).map(|b| format_binding(&b)).unwrap_or_else(|_| v.to_string());
-    for v in [&mut s.toggle_hotkey, &mut s.push_to_talk_hotkey, &mut s.cancel_hotkey].into_iter().flatten() {
+    for v in [
+        &mut s.toggle_hotkey,
+        &mut s.push_to_talk_hotkey,
+        &mut s.cancel_hotkey,
+        &mut s.translate_hotkey,
+        &mut s.assistant_hotkey,
+    ]
+    .into_iter()
+    .flatten()
+    {
         *v = canon(v);
     }
 }
@@ -449,9 +464,13 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
     let old_toggle = s.toggle_hotkey.clone();
     let old_ptt = s.push_to_talk_hotkey.clone();
     let old_cancel = s.cancel_hotkey.clone();
+    let old_translate = s.translate_hotkey.clone();
+    let old_assistant = s.assistant_hotkey.clone();
     let mut toggle_reset = false;
     let mut ptt_reset = false;
     let mut cancel_reset = false;
+    let mut translate_reset = false;
+    let mut assistant_reset = false;
 
     if !ok(&s.toggle_hotkey, Role::Toggle) {
         s.toggle_hotkey = defaults.toggle_hotkey.clone();
@@ -464,6 +483,14 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
     if !ok(&s.cancel_hotkey, Role::Cancel) {
         s.cancel_hotkey = defaults.cancel_hotkey.clone();
         cancel_reset = true;
+    }
+    if !ok(&s.translate_hotkey, Role::Translate) {
+        s.translate_hotkey = defaults.translate_hotkey.clone();
+        translate_reset = true;
+    }
+    if !ok(&s.assistant_hotkey, Role::Assistant) {
+        s.assistant_hotkey = defaults.assistant_hotkey.clone();
+        assistant_reset = true;
     }
 
     // A default can collide with a shortcut the user kept: turn the reset ones off instead.
@@ -478,6 +505,12 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
         if cancel_reset {
             s.cancel_hotkey = None;
         }
+        if translate_reset {
+            s.translate_hotkey = None;
+        }
+        if assistant_reset {
+            s.assistant_hotkey = None;
+        }
     }
     if collides(s) {
         let parsed = |v: &Option<String>| v.as_deref().and_then(|x| parse_binding(x).ok());
@@ -485,9 +518,20 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
         if parsed(&s.push_to_talk_hotkey) == toggle && toggle.is_some() {
             s.push_to_talk_hotkey = None;
         }
+        let ptt = parsed(&s.push_to_talk_hotkey);
         let cancel = parsed(&s.cancel_hotkey);
-        if (cancel == toggle || cancel == parsed(&s.push_to_talk_hotkey)) && cancel.is_some() {
+        if (cancel == toggle || cancel == ptt) && cancel.is_some() {
             s.cancel_hotkey = None;
+        }
+        let tr = parsed(&s.translate_hotkey);
+        if (tr == toggle || tr == ptt || tr == parsed(&s.cancel_hotkey)) && tr.is_some() {
+            s.translate_hotkey = None;
+        }
+        let asst = parsed(&s.assistant_hotkey);
+        if (asst == toggle || asst == ptt || asst == parsed(&s.cancel_hotkey) || asst == parsed(&s.translate_hotkey))
+            && asst.is_some()
+        {
+            s.assistant_hotkey = None;
         }
     }
 
@@ -496,6 +540,8 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
         (Role::Toggle, &old_toggle, &s.toggle_hotkey),
         (Role::PushToTalk, &old_ptt, &s.push_to_talk_hotkey),
         (Role::Cancel, &old_cancel, &s.cancel_hotkey),
+        (Role::Translate, &old_translate, &s.translate_hotkey),
+        (Role::Assistant, &old_assistant, &s.assistant_hotkey),
     ] {
         if old != now {
             changed.push(format!(
@@ -525,8 +571,16 @@ impl Bindings {
             toggle: parse(Role::Toggle, &s.toggle_hotkey)?,
             push_to_talk: parse(Role::PushToTalk, &s.push_to_talk_hotkey)?,
             cancel: parse(Role::Cancel, &s.cancel_hotkey)?,
+            translate: parse(Role::Translate, &s.translate_hotkey)?,
+            assistant: parse(Role::Assistant, &s.assistant_hotkey)?,
         };
-        let roles = [(Role::Toggle, b.toggle), (Role::PushToTalk, b.push_to_talk), (Role::Cancel, b.cancel)];
+        let roles = [
+            (Role::Toggle, b.toggle),
+            (Role::PushToTalk, b.push_to_talk),
+            (Role::Cancel, b.cancel),
+            (Role::Translate, b.translate),
+            (Role::Assistant, b.assistant),
+        ];
         for (i, (ra, a)) in roles.iter().enumerate() {
             for (rb, other) in &roles[i + 1..] {
                 if let (Some(x), Some(y)) = (a, other) {
@@ -550,6 +604,8 @@ impl Bindings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Toggle,
+    Translate,
+    Assistant,
     PttPressed,
     PttReleased,
     /// Another key was pressed while a modifier-only push-to-talk key was held: the user was
@@ -564,6 +620,8 @@ pub struct Matcher {
     ptt_down: bool,
     /// Modifier-only / chord toggle is held and no other key was pressed since (fires on release).
     toggle_mod_clean: Option<bool>,
+    translate_mod_clean: Option<bool>,
+    assistant_mod_clean: Option<bool>,
     /// Non-modifier keys whose down event we swallowed; their up event must be swallowed too.
     swallowed: Vec<u16>,
 }
@@ -645,48 +703,24 @@ impl Matcher {
             None => {}
         }
 
-        match b.toggle {
-            Some(Binding::Combo { mods, vk }) => {
-                if down && code == vk && was_held == mods {
-                    swallow = true;
-                    if !self.swallowed.contains(&code) {
-                        mask_win |= mods.win;
-                        actions.push(Action::Toggle); // ignore auto-repeat
-                    }
-                }
-            }
-            Some(Binding::ModifierOnly { vk }) => {
-                // Fire on release, and only if no other key was pressed meanwhile (not part of a chord).
-                if code == vk {
-                    if down && self.toggle_mod_clean.is_none() {
-                        self.toggle_mod_clean = Some(true);
-                        mask_win |= b.toggle.is_some_and(|t| t.holds_win());
-                    } else if !down && self.toggle_mod_clean.take() == Some(true) {
-                        actions.push(Action::Toggle);
-                    }
-                } else if down && self.toggle_mod_clean.is_some() {
-                    self.toggle_mod_clean = Some(false);
-                }
-            }
-            Some(Binding::ModifierChord { mods }) => {
-                // Fire when the chord is released, unless another key joined it in between.
-                if chord_completed(mods) && self.toggle_mod_clean.is_none() {
-                    self.toggle_mod_clean = Some(true);
-                    mask_win |= mods.win;
-                } else if self.toggle_mod_clean.is_some() {
-                    if down && code != vk::MASK && (!is_modifier(code) || self.held != mods) {
-                        self.toggle_mod_clean = Some(false);
-                    } else if !down && mod_slot(code).is_some() && self.held != mods {
-                        if self.toggle_mod_clean.take() == Some(true) {
-                            actions.push(Action::Toggle);
-                        }
-                    }
-                }
-                if self.held == Mods::default() {
-                    self.toggle_mod_clean = None; // everything released: re-arm
-                }
-            }
-            None => {}
+        for (binding, clean_slot, act) in [
+            (b.toggle, &mut self.toggle_mod_clean, Action::Toggle),
+            (b.translate, &mut self.translate_mod_clean, Action::Translate),
+            (b.assistant, &mut self.assistant_mod_clean, Action::Assistant),
+        ] {
+            match_toggle_like(
+                binding,
+                clean_slot,
+                code,
+                down,
+                was_held,
+                self.held,
+                &self.swallowed,
+                act,
+                &mut actions,
+                &mut swallow,
+                &mut mask_win,
+            );
         }
 
         match b.cancel {
@@ -727,6 +761,64 @@ impl Matcher {
 fn was_held_key(was_held: Mods, code: u16) -> bool {
     let mut m = was_held;
     mod_slot(code).is_some_and(|slot| *slot(&mut m))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_toggle_like(
+    binding: Option<Binding>,
+    clean_slot: &mut Option<bool>,
+    code: u16,
+    down: bool,
+    was_held: Mods,
+    held: Mods,
+    swallowed: &[u16],
+    action: Action,
+    actions: &mut Vec<Action>,
+    swallow: &mut bool,
+    mask_win: &mut bool,
+) {
+    let chord_completed = |mods: Mods| down && is_modifier(code) && held == mods && was_held != mods;
+    match binding {
+        Some(Binding::Combo { mods, vk }) => {
+            if down && code == vk && was_held == mods {
+                *swallow = true;
+                if !swallowed.contains(&code) {
+                    *mask_win |= mods.win;
+                    actions.push(action);
+                }
+            }
+        }
+        Some(Binding::ModifierOnly { vk }) => {
+            if code == vk {
+                if down && clean_slot.is_none() {
+                    *clean_slot = Some(true);
+                    *mask_win |= binding.is_some_and(|t| t.holds_win());
+                } else if !down && clean_slot.take() == Some(true) {
+                    actions.push(action);
+                }
+            } else if down && clean_slot.is_some() {
+                *clean_slot = Some(false);
+            }
+        }
+        Some(Binding::ModifierChord { mods }) => {
+            if chord_completed(mods) && clean_slot.is_none() {
+                *clean_slot = Some(true);
+                *mask_win |= mods.win;
+            } else if clean_slot.is_some() {
+                if down && code != vk::MASK && (!is_modifier(code) || held != mods) {
+                    *clean_slot = Some(false);
+                } else if !down && mod_slot(code).is_some() && held != mods {
+                    if clean_slot.take() == Some(true) {
+                        actions.push(action);
+                    }
+                }
+            }
+            if held == Mods::default() {
+                *clean_slot = None;
+            }
+        }
+        None => {}
+    }
 }
 
 // ---------- runtime ----------
@@ -862,13 +954,15 @@ fn run_worker(app: AppHandle, rx: mpsc::Receiver<Queued>) {
     let mut ptt_started: Option<Instant> = None;
     while let Ok(q) = rx.recv() {
         let state = app.state::<AppState>().session.lock().unwrap().state();
-        let startish = matches!(q.action, Action::Toggle | Action::PttPressed);
+        let startish = matches!(q.action, Action::Toggle | Action::Translate | Action::Assistant | Action::PttPressed);
         // A press that arrived while we were busy transcribing must not start a surprise recording.
         if startish && q.at < last_finished && state != SessionState::Recording {
             continue;
         }
         let result = match q.action {
             Action::Toggle => dictation::toggle(&app),
+            Action::Translate => dictation::toggle_mode(&app, crate::app_state::SessionMode::Translate),
+            Action::Assistant => dictation::toggle_mode(&app, crate::app_state::SessionMode::Assistant),
             Action::PttPressed => {
                 let r = if state == SessionState::Idle || state.is_terminal() {
                     dictation::start(&app)
@@ -914,6 +1008,7 @@ mod tests {
             toggle: Some(parse_binding(toggle).unwrap()),
             push_to_talk: ptt.map(|p| parse_binding(p).unwrap()),
             cancel: cancel.map(|c| parse_binding(c).unwrap()),
+            ..Default::default()
         }
     }
 

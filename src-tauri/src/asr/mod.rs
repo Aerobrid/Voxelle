@@ -79,6 +79,15 @@ pub trait SpeechBackend: Send {
         pcm_16k: &[f32],
         language: Option<&str>,
         cancel: &CancelToken,
+    ) -> Result<Transcription, AsrError> {
+        self.transcribe_with_translate(pcm_16k, language, false, cancel)
+    }
+    fn transcribe_with_translate(
+        &mut self,
+        pcm_16k: &[f32],
+        language: Option<&str>,
+        translate_to_en: bool,
+        cancel: &CancelToken,
     ) -> Result<Transcription, AsrError>;
     fn unload(&mut self);
     fn capabilities(&self) -> Capabilities;

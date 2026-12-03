@@ -2,17 +2,24 @@
 
 pub mod app_state;
 pub mod asr;
+pub mod assistant;
 pub mod audio;
 pub mod commands;
 pub mod dictation;
 pub mod hotkeys;
 pub mod insert;
+pub mod llm;
+pub mod mcp;
 pub mod models;
 pub mod net;
 pub mod overlay;
+pub mod policy;
+pub mod postprocess;
 pub mod session;
 pub mod storage;
+pub mod translate;
 pub mod tray;
+pub mod vocab;
 
 use tauri::{Emitter, Manager};
 
@@ -74,6 +81,25 @@ pub fn run() {
                 // Dictation still works from the window; the UI shows shortcuts as unavailable.
                 Err(e) => eprintln!("[voxelle] global shortcuts unavailable: {e}"),
             }
+            {
+                let s = state.settings.lock().unwrap().clone();
+                if s.mcp_http_enabled {
+                    let port = if s.mcp_http_port == 0 {
+                        mcp::DEFAULT_MCP_PORT
+                    } else {
+                        s.mcp_http_port
+                    };
+                    match mcp::start_http(
+                        port,
+                        state.store.clone(),
+                        std::sync::Arc::clone(&state.policy),
+                        s.mcp_allow_writes,
+                    ) {
+                        Ok(handle) => *state.mcp_http.lock().unwrap() = Some(handle),
+                        Err(e) => eprintln!("[voxelle] MCP HTTP server unavailable: {e}"),
+                    }
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -99,6 +125,30 @@ pub fn run() {
             commands::storage_info,
             commands::start_shortcut_capture,
             commands::cancel_shortcut_capture,
+            commands::download_model,
+            commands::cancel_model_download,
+            commands::remove_model,
+            commands::benchmark_models,
+            commands::llm_health,
+            commands::run_cleanup,
+            commands::cancel_llm,
+            commands::start_translation,
+            commands::translate_text,
+            commands::vocab_report,
+            commands::vocab_list,
+            commands::vocab_discover,
+            commands::vocab_set_status,
+            commands::vocab_delete_profile,
+            commands::vocab_dictionaries,
+            commands::open_dictionary_folder,
+            commands::start_assistant_voice,
+            commands::run_assistant,
+            commands::insert_assistant_text,
+            commands::list_audit_log,
+            commands::mcp_status,
+            commands::mcp_start_http,
+            commands::mcp_stop_http,
+            commands::mcp_regenerate_token,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voxelle");

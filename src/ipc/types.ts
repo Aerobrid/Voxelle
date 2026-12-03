@@ -53,6 +53,8 @@ export interface DictationResult {
   historyId: string | null;
   /** Recognizer output exactly as produced (never AI-edited). */
   transcript: string;
+  /** Cleaned/edited version when post-processing or AI cleanup modified it. */
+  editedText?: string | null;
   language: string | null;
   insert: InsertResult;
   metrics: DictationMetrics;
@@ -125,6 +127,118 @@ export interface Settings {
   pushToTalkHotkey: string | null;
   cancelHotkey: string | null;
   offlineMode: boolean; // true = block all optional network
+
+  aiCleanupMode: "off" | "light" | "full";
+  llmProviderKind: "ollama" | "openai-compat";
+  llmEndpoint: string;
+  llmModel: string;
+  llmAllowRemote: boolean;
+  cleanupPrompt: string;
+
+  translateHotkey: string | null;
+  translateSourceLang: string;
+  translateTargetLang: string;
+  translateEngine: "auto" | "whisper-to-english" | "local-llm";
+
+  vocabPaused: boolean;
+  vocabRegister: "everyday" | "academic" | "literary" | "technical" | "historical" | "advanced";
+
+  assistantHotkey: string | null;
+  approvedFolders: string[];
+
+  mcpHttpEnabled: boolean;
+  mcpHttpPort: number;
+  mcpAllowWrites: boolean;
+}
+
+export interface DownloadProgress {
+  id: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
+export interface BenchmarkEntry {
+  id: string;
+  name: string;
+  rtf: number;
+  backend: string;
+  elapsedMs: number;
+}
+
+export interface BenchmarkReport {
+  results: BenchmarkEntry[];
+  recommendedId: string | null;
+}
+
+export interface LlmHealth {
+  reachable: boolean;
+  isLocal: boolean;
+  models: string[];
+  error: string | null;
+}
+
+export interface CleanupResult {
+  text: string;
+  latencyMs: number;
+  isLocal: boolean;
+}
+
+export interface AsyncCleanupEvent {
+  historyId: string;
+  editedText: string;
+  latencyMs: number;
+  isLocal: boolean;
+}
+
+export interface TranslationOutput {
+  sourceText: string;
+  translatedText: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+  engineUsed: string;
+  latencyMs: number;
+  isLocal: boolean;
+}
+
+export interface CountItem {
+  term: string;
+  count: number;
+}
+
+export interface SpeechCoachReport {
+  transcriptsAnalyzed: number;
+  totalWords: number;
+  uniqueWords: number;
+  typeTokenRatio: number;
+  diversityFormula: string;
+  sentenceCount: number;
+  avgSentenceWords: number;
+  minSentenceWords: number;
+  maxSentenceWords: number;
+  topWords: CountItem[];
+  fillers: CountItem[];
+  vagueWords: CountItem[];
+  repeatedPhrases: CountItem[];
+}
+
+export interface VocabWord {
+  word: string;
+  lemma: string;
+  pos: string;
+  definition: string;
+  register: string;
+  example: string;
+  originalPhrase: string;
+  reason: string;
+  differences: string;
+  status: "suggested" | "saved" | "known" | "learned" | "practiced" | "dismissed";
+  practiceCount: number;
+  updatedAt: string;
+}
+
+export interface DictionaryFile {
+  fileName: string;
+  entryCount: number;
 }
 
 export interface StorageInfo {
@@ -135,7 +249,7 @@ export interface StorageInfo {
 }
 
 /** Which shortcut is being recorded (src-tauri/src/hotkeys/mod.rs `Role`). */
-export type ShortcutRole = "toggle" | "pushToTalk" | "cancel";
+export type ShortcutRole = "toggle" | "pushToTalk" | "cancel" | "translate" | "assistant";
 
 /** Shortcut recorder updates (src-tauri/src/hotkeys/capture.rs `CaptureUpdate`). */
 export type ShortcutCaptureUpdate =
@@ -146,3 +260,41 @@ export type ShortcutCaptureUpdate =
   | { kind: "ended" }
   /** Esc on its own: the user backed out. */
   | { kind: "dismissed" };
+
+export interface ApprovalRequest {
+  token: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  argsHash: string;
+  renderedArgs: string;
+  risk: "read" | "write" | "destructive" | "external";
+}
+
+export interface ToolTraceEntry {
+  tool: string;
+  decision: string;
+  summary: string;
+}
+
+export interface AssistantReply {
+  answer: string;
+  trace: ToolTraceEntry[];
+  pendingApproval: ApprovalRequest | null;
+  isLocal: boolean;
+}
+
+export interface AuditRecord {
+  createdAt: string;
+  toolName: string;
+  argsSha256: string;
+  decision: string;
+  reason: string;
+}
+
+export interface McpStatus {
+  running: boolean;
+  port: number;
+  endpoint: string;
+  token: string;
+  allowWrites: boolean;
+}

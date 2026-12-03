@@ -54,6 +54,8 @@ pub struct DictationResult {
     pub history_id: Option<String>,
     /// Recognized text exactly as produced by the speech model (never AI-edited).
     pub transcript: String,
+    /// Post-processed or AI-cleaned text when different from `transcript`.
+    pub edited_text: Option<String>,
     pub language: Option<String>,
     pub insert: InsertResult,
     pub metrics: DictationMetrics,
@@ -84,6 +86,10 @@ fn fail(app: &AppHandle, generation: u64, event: Event, message: String) -> Stri
 }
 
 pub fn start(app: &AppHandle) -> Result<(), String> {
+    start_mode(app, crate::app_state::SessionMode::Dictation)
+}
+
+pub fn start_mode(app: &AppHandle, mode: crate::app_state::SessionMode) -> Result<(), String> {
     let requested = Instant::now();
     let st = state(app);
     let device = st.settings.lock().unwrap().input_device_id.clone();
@@ -91,6 +97,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     // Hold the session lock across mic open so a racing stop/toggle sees a consistent state.
     let mut session = st.session.lock().unwrap();
     session.apply(Event::Start).map_err(|e| e.to_string())?;
+    *st.session_mode.lock().unwrap() = mode;
     let generation = session.generation();
     st.asr_cancel.reset();
 
@@ -156,10 +163,14 @@ pub fn cancel(app: &AppHandle) -> Result<(), String> {
 /// Toggle semantics for a single hotkey: start when idle/terminal, stop when recording.
 /// Presses during processing/inserting are ignored (never a second session).
 pub fn toggle(app: &AppHandle) -> Result<(), String> {
+    toggle_mode(app, crate::app_state::SessionMode::Dictation)
+}
+
+pub fn toggle_mode(app: &AppHandle, mode: crate::app_state::SessionMode) -> Result<(), String> {
     let current = state(app).session.lock().unwrap().state();
     match current {
         SessionState::Recording => stop(app).map(|_| ()),
-        s if s == SessionState::Idle || s.is_terminal() => start(app),
+        s if s == SessionState::Idle || s.is_terminal() => start_mode(app, mode),
         _ => Ok(()),
     }
 }
@@ -187,10 +198,32 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         return Err(fail(app, generation, Event::AsrError, problem));
     }
 
-    let (language, use_gpu, model_id, store) = {
+    let mode = *st.session_mode.lock().unwrap();
+    let (language, use_gpu, model_id, store, cleanup_opts, ai_mode, llm_cfg, custom_prompt, tr_src, tr_tgt, tr_eng) = {
         let s = st.settings.lock().unwrap();
-        let lang = (s.language != "auto").then(|| s.language.clone());
-        (lang, s.prefer_gpu, s.selected_speech_model_id.clone(), s.store_transcripts)
+        let lang = if mode == crate::app_state::SessionMode::Translate {
+            (s.translate_source_lang != "auto").then(|| s.translate_source_lang.clone())
+        } else {
+            (s.language != "auto").then(|| s.language.clone())
+        };
+        let opts = crate::postprocess::CleanupOptions {
+            punctuation: s.punctuation,
+            auto_capitalize: s.auto_capitalize,
+            remove_filler_words: s.remove_filler_words,
+        };
+        (
+            lang,
+            s.prefer_gpu,
+            s.selected_speech_model_id.clone(),
+            s.store_transcripts,
+            opts,
+            s.ai_cleanup_mode.clone(),
+            crate::llm::LlmConfig::from_settings(&s),
+            s.cleanup_prompt.clone(),
+            s.translate_source_lang.clone(),
+            s.translate_target_lang.clone(),
+            s.translate_engine.clone(),
+        )
     };
 
     let mut metrics = DictationMetrics {
@@ -202,6 +235,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
     };
 
     let pcm = captured.to_asr_rate();
+    let mut use_whisper_translate = false;
     let transcribed = {
         let mut asr = st.asr.lock().unwrap();
         let load_started = Instant::now();
@@ -211,8 +245,24 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         }
         metrics.model_load_ms = load_started.elapsed().as_millis() as u64;
         metrics.gpu = asr.capabilities().gpu_active;
+        if mode == crate::app_state::SessionMode::Translate {
+            if let Err(e) = crate::translate::check_translation_ready(
+                &tr_eng,
+                &tr_tgt,
+                asr.capabilities().multilingual,
+                &llm_cfg.model,
+            ) {
+                drop(asr);
+                return Err(fail(app, generation, Event::AsrError, e.to_string()));
+            }
+            use_whisper_translate = crate::translate::can_use_whisper_translate(
+                &tr_eng,
+                &tr_tgt,
+                asr.capabilities().multilingual,
+            );
+        }
         let t = Instant::now();
-        let r = asr.transcribe(&pcm, language.as_deref(), &st.asr_cancel);
+        let r = asr.transcribe_with_translate(&pcm, language.as_deref(), use_whisper_translate, &st.asr_cancel);
         metrics.transcribe_ms = t.elapsed().as_millis() as u64;
         r
     };
@@ -263,7 +313,70 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         emit(app, &session.snapshot());
     }
 
-    // Persist the RAW transcript (never overwritten by AI output) unless storage is disabled.
+    if mode == crate::app_state::SessionMode::Assistant {
+        {
+            let mut session = st.session.lock().unwrap();
+            if session.generation() == generation && session.apply(Event::TranscriptReady).is_ok() {
+                let _ = session.apply(Event::Inserted);
+                emit(app, &session.snapshot());
+            }
+        }
+        let _ = app.emit("assistant_voice_prompt", serde_json::json!({ "prompt": transcription.text }));
+        crate::tray::show_main(app);
+        return Ok(DictationResult {
+            history_id: None,
+            transcript: transcription.text,
+            edited_text: None,
+            language: transcription.language,
+            insert: InsertResult {
+                outcome: InsertOutcome::Inserted,
+                method: "assistant".into(),
+                message: None,
+            },
+            metrics,
+        });
+    }
+
+    let (edited_text, translation_out) = if mode == crate::app_state::SessionMode::Translate {
+        if use_whisper_translate {
+            let out = crate::translate::TranslationOutput {
+                source_text: transcription.text.clone(),
+                translated_text: transcription.text.clone(),
+                source_language: transcription.language.clone().unwrap_or(tr_src),
+                target_language: tr_tgt,
+                engine_used: "whisper-to-english".into(),
+                latency_ms: metrics.transcribe_ms,
+                is_local: true,
+            };
+            (None, Some(out))
+        } else {
+            let provider = match crate::llm::HttpLlmProvider::new(llm_cfg.clone()) {
+                Ok(p) => p,
+                Err(e) => return Err(fail(app, generation, Event::AsrError, e.to_string())),
+            };
+            let out = match crate::translate::translate_text_with(
+                &provider,
+                &transcription.text,
+                &tr_src,
+                &tr_tgt,
+                &st.asr_cancel,
+            ) {
+                Ok(o) => o,
+                Err(crate::translate::TranslateError::Cancelled) => return Err("cancelled".into()),
+                Err(e) => return Err(fail(app, generation, Event::AsrError, e.to_string())),
+            };
+            (Some(out.translated_text.clone()), Some(out))
+        }
+    } else {
+        let postprocessed = crate::postprocess::apply(&transcription.text, cleanup_opts);
+        ((postprocessed != transcription.text && !postprocessed.is_empty()).then_some(postprocessed), None)
+    };
+
+    if let Some(tr) = translation_out {
+        let _ = app.emit("translation_result", tr);
+    }
+
+    // Persist the RAW transcript (never overwritten by AI/cleanup output) unless storage is disabled.
     let history_id = store.then(|| {
         // Unique across restarts: time-based plus a per-run counter.
         let id = format!(
@@ -276,7 +389,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
                 id: id.clone(),
                 created_at: chrono::Utc::now().to_rfc3339(),
                 raw_transcript: transcription.text.clone(),
-                edited_text: None,
+                edited_text: edited_text.clone(),
                 duration_ms: metrics.audio_ms,
                 language: transcription.language.clone(),
             },
@@ -291,7 +404,8 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         }
     }).flatten();
 
-    let sanitized = sanitize_for_insertion(&transcription.text);
+    let text_to_insert = edited_text.as_deref().unwrap_or(&transcription.text);
+    let sanitized = sanitize_for_insertion(text_to_insert);
     let insert = st.inserter.lock().unwrap().insert(&sanitized);
     metrics.stop_to_insert_ms = stop_requested.elapsed().as_millis() as u64;
     {
@@ -321,13 +435,48 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         insert.outcome
     );
     let result = DictationResult {
-        history_id,
-        transcript: transcription.text,
+        history_id: history_id.clone(),
+        transcript: transcription.text.clone(),
+        edited_text,
         language: transcription.language,
         insert,
         metrics,
     };
     let _ = app.emit(RESULT_EVENT, result.clone());
+
+    if mode == crate::app_state::SessionMode::Dictation && ai_mode != "off" && !llm_cfg.model.trim().is_empty() {
+        if let Ok(action) = crate::llm::CleanupAction::parse(&ai_mode) {
+            if let Some(hid) = history_id {
+                let raw_copy = transcription.text;
+                let bg_app = app.clone();
+                std::thread::spawn(move || {
+                    let st = state(&bg_app);
+                    st.llm_cancel.reset();
+                    if let Ok(provider) = crate::llm::HttpLlmProvider::new(llm_cfg) {
+                        if let Ok((res, _)) = crate::llm::cleanup_history_entry(
+                            &st.store,
+                            &provider,
+                            &hid,
+                            &raw_copy,
+                            action,
+                            &custom_prompt,
+                            &st.llm_cancel,
+                        ) {
+                            let _ = bg_app.emit(
+                                "cleanup_result",
+                                serde_json::json!({
+                                    "historyId": hid,
+                                    "editedText": res.text,
+                                    "latencyMs": res.latency_ms,
+                                    "isLocal": res.is_local,
+                                }),
+                            );
+                        }
+                    }
+                });
+            }
+        }
+    }
     Ok(result)
 }
 

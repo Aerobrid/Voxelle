@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::asr::{CancelToken, SpeechBackend, WhisperBackend};
 use crate::audio::{AudioCapture, CpalCapture};
@@ -13,8 +13,17 @@ use crate::models::{self, ModelRuntimeFacts};
 use crate::session::Session;
 use crate::storage::{db::file_stamp, Settings, Store};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionMode {
+    #[default]
+    Dictation,
+    Translate,
+    Assistant,
+}
+
 pub struct AppState {
     pub session: Mutex<Session>,
+    pub session_mode: Mutex<SessionMode>,
     /// In-memory copy of the persisted settings (written through to `store` on every change).
     pub settings: Mutex<Settings>,
     pub store: Store,
@@ -35,6 +44,11 @@ pub struct AppState {
     pub hotkeys: Mutex<Option<crate::hotkeys::SharedBindings>>,
     pub last_start_latency_ms: AtomicU64,
     pub last_mic_was_ready: AtomicBool,
+    pub download_cancel: AtomicBool,
+    pub llm_cancel: CancelToken,
+    pub policy: Arc<crate::policy::PolicyEngine>,
+    pub forbidden_roots: Vec<PathBuf>,
+    pub mcp_http: Mutex<Option<crate::mcp::McpHttpHandle>>,
 }
 
 impl AppState {
@@ -70,8 +84,14 @@ impl AppState {
             facts.insert(id, f);
         }
 
+        let mut forbidden_roots = vec![default_model_dir.clone()];
+        if let Some(p) = db_path.as_ref().and_then(|d| d.parent()) {
+            forbidden_roots.push(p.to_path_buf());
+        }
+
         Self {
             session: Mutex::new(Session::new()),
+            session_mode: Mutex::new(SessionMode::Dictation),
             settings: Mutex::new(settings),
             store,
             storage_persistent,
@@ -90,6 +110,11 @@ impl AppState {
             hotkeys: Mutex::new(None),
             last_start_latency_ms: AtomicU64::new(0),
             last_mic_was_ready: AtomicBool::new(false),
+            download_cancel: AtomicBool::new(false),
+            llm_cancel: CancelToken::default(),
+            policy: Arc::new(crate::policy::PolicyEngine::new()),
+            forbidden_roots,
+            mcp_http: Mutex::new(None),
         }
     }
 

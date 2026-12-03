@@ -144,6 +144,15 @@ pub fn resolve_path(dir: &Path, id: &str) -> Option<PathBuf> {
     }
 }
 
+/// Remove a model file inside `dir` (catalog or user-added `.bin`). Rejects path escapes.
+pub fn remove_model_file(dir: &Path, id: &str) -> Result<(), String> {
+    let path = resolve_path(dir, id).ok_or_else(|| format!("unknown or missing model: {id}"))?;
+    if path.is_file() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// What the UI shows for each model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

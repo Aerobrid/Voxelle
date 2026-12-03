@@ -82,6 +82,8 @@ pub enum TargetKind {
     None,
     /// Voxelle's own window has focus.
     OwnWindow,
+    /// Password / secure input field (UI Automation IsPassword).
+    SecureField,
     Normal,
     /// Console hosts / terminal emulators: a newline would run a command.
     Terminal,
@@ -118,6 +120,11 @@ pub fn choose_strategy(text: &str, target: &Target) -> Strategy {
         TargetKind::OwnWindow => {
             return Strategy::CopyOnly(
                 "Voxelle itself had focus, so the text was copied. Focus the target app before dictating.".into(),
+            )
+        }
+        TargetKind::SecureField => {
+            return Strategy::CopyOnly(
+                "A password or secure field has focus, so the text was copied instead.".into(),
             )
         }
         _ => {}
@@ -209,9 +216,13 @@ mod tests {
     }
 
     #[test]
-    fn no_focus_or_own_window_is_copy_only() {
+    fn no_focus_own_window_or_secure_field_is_copy_only() {
         assert!(matches!(choose_strategy("hi", &target(TargetKind::None)), Strategy::CopyOnly(_)));
         assert!(matches!(choose_strategy("hi", &target(TargetKind::OwnWindow)), Strategy::CopyOnly(_)));
+        assert!(matches!(
+            choose_strategy("hi", &target(TargetKind::SecureField)),
+            Strategy::CopyOnly(m) if m.contains("password")
+        ));
     }
 
     #[test]

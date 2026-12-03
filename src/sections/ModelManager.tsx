@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { core } from "../ipc/bridge";
-import type { ModelInfo } from "../ipc/types";
+import { useEffect, useState } from "react";
+import { core, onModelDownloadProgress } from "../ipc/bridge";
+import type { BenchmarkReport, DownloadProgress, ModelInfo } from "../ipc/types";
 import { errorText, useCore } from "../state/useCore";
 import { Gate } from "../components/Gate";
+import { Modal } from "../components/Modal";
 import { toast } from "../state/store";
 import { cpuAdvice, speedText } from "../state/derive";
 
@@ -11,8 +12,9 @@ function fmtSize(bytes: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`;
 }
 
-function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
+function InstalledCard({ m, recommended, onChange }: { m: ModelInfo; recommended: boolean; onChange: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   const select = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -48,6 +50,24 @@ function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
     );
   };
 
+  const remove = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (busy != null) return;
+    setBusy("remove");
+    core.removeModel(m.id).then(
+      () => {
+        setBusy(null);
+        setConfirmRemove(false);
+        toast(`Removed ${m.name}`);
+        onChange();
+      },
+      (err) => {
+        setBusy(null);
+        toast(errorText(err), "error");
+      },
+    );
+  };
+
   const langLabel = m.languages.includes("multilingual") ? "Multilingual" : "English";
 
   return (
@@ -57,10 +77,11 @@ function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
     >
       <div className="row-between" style={{ alignItems: "center" }}>
         <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 600 }}>{m.name}</h2>
             {m.userAdded && <span className="tag">Custom</span>}
             {m.integrityVerified && <span className="tag tag--ok">Verified</span>}
+            {recommended && <span className="tag tag--accent">Recommended</span>}
           </div>
           <div className="model__meta" style={{ margin: "4px 0 0" }}>
             <span>{fmtSize(m.sizeBytes)}</span>
@@ -73,12 +94,26 @@ function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
             )}
           </div>
         </div>
-        <div className="actions">
+        <div className="actions" onClick={(e) => e.stopPropagation()}>
           {m.selected ? (
             <span className="tag tag--accent">Active</span>
           ) : (
             <button className="btn btn--primary btn--sm" disabled={busy != null} onClick={select}>
               {busy === "select" ? "Loading…" : "Select"}
+            </button>
+          )}
+          {confirmRemove ? (
+            <>
+              <button className="btn btn--danger btn--sm" disabled={busy != null} onClick={remove}>
+                Delete
+              </button>
+              <button className="btn btn--ghost btn--sm" onClick={() => setConfirmRemove(false)}>
+                Keep
+              </button>
+            </>
+          ) : (
+            <button className="btn btn--ghost btn--sm" disabled={busy != null} onClick={() => setConfirmRemove(true)}>
+              Remove
             </button>
           )}
         </div>
@@ -107,7 +142,27 @@ export function ModelManager() {
   const [q, reload] = useCore(() => core.listModels(), []);
   const [caps] = useCore(() => core.asrCapabilities(), []);
   const [dir] = useCore(() => core.getModelDir(), []);
-  const [settings] = useCore(() => core.getSettings(), []);
+  const [settings, reloadSettings] = useCore(() => core.getSettings(), []);
+  const [consentModel, setConsentModel] = useState<ModelInfo | null>(null);
+  const [downloading, setDownloading] = useState<DownloadProgress | null>(null);
+  const [benchBusy, setBenchBusy] = useState(false);
+  const [benchReport, setBenchReport] = useState<BenchmarkReport | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    let unsub: (() => void) | undefined;
+    onModelDownloadProgress((p) => {
+      if (!disposed) setDownloading(p);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unsub = fn;
+    });
+    return () => {
+      disposed = true;
+      unsub?.();
+    };
+  }, []);
+
   const selected = q.status === "ok" ? q.data.find((m) => m.selected) : undefined;
   const advice =
     selected && caps.status === "ok" && settings.status === "ok"
@@ -122,11 +177,62 @@ export function ModelManager() {
       : null;
   const openFolder = () => core.openModelFolder().catch((e) => toast(errorText(e), "error"));
 
+  const startDownload = async (m: ModelInfo, disableOfflineFirst: boolean) => {
+    setConsentModel(null);
+    if (disableOfflineFirst) {
+      try {
+        await core.updateSettings({ offlineMode: false });
+        reloadSettings();
+      } catch (e) {
+        toast(errorText(e), "error");
+        return;
+      }
+    }
+    setDownloading({ id: m.id, downloadedBytes: 0, totalBytes: m.sizeBytes });
+    core.downloadModel(m.id, true).then(
+      () => {
+        setDownloading(null);
+        toast(`Installed ${m.name}`);
+        reload();
+      },
+      (err) => {
+        setDownloading(null);
+        toast(errorText(err), "error");
+      },
+    );
+  };
+
+  const runBenchmark = () => {
+    if (benchBusy) return;
+    setBenchBusy(true);
+    core.benchmarkModels().then(
+      (rep) => {
+        setBenchBusy(false);
+        setBenchReport(rep);
+        reload();
+        toast(`Benchmarked ${rep.results.length} model(s)`);
+      },
+      (err) => {
+        setBenchBusy(false);
+        toast(errorText(err), "error");
+      },
+    );
+  };
+
+  const offlineMode = settings.status === "ok" ? settings.data.offlineMode : true;
+
   return (
     <div className="page">
-      <div className="page__head">
-        <h1>Models</h1>
-        <p className="sub">Local speech models on this device.</p>
+      <div className="page__head row-between" style={{ alignItems: "flex-end" }}>
+        <div>
+          <h1>Models</h1>
+          <p className="sub">Local speech models on this device.</p>
+        </div>
+        {q.status === "ok" && q.data.some((m) => m.installed) && (
+          <button className="btn btn--ghost btn--sm" disabled={benchBusy} onClick={runBenchmark}>
+            {benchBusy ? "Benchmarking…" : "Run benchmark"}
+          </button>
+        )}
       </div>
       <div className="tiles" style={{ marginBottom: 18 }}>
         <div className="tile">
@@ -156,34 +262,120 @@ export function ModelManager() {
       <Gate q={q}>
         {(models) => {
           const installed = models.filter((m) => m.installed);
-          if (installed.length === 0) {
-            return (
-              <div className="card" style={{ textAlign: "center", padding: "36px 20px" }}>
-                <p style={{ margin: "0 0 8px", fontSize: "15px", color: "var(--text-1)", fontWeight: 500 }}>
-                  No speech models found
-                </p>
-                <p className="small muted" style={{ margin: "0 0 16px", maxWidth: "44ch", marginLeft: "auto", marginRight: "auto" }}>
-                  Drop a whisper.cpp <span className="mono">.bin</span> model into the model folder, then click Rescan.
-                </p>
-                <button className="btn btn--primary" onClick={openFolder}>
-                  Open model folder
-                </button>
-              </div>
-            );
-          }
-
+          const available = models.filter((m) => !m.installed);
           return (
-            <div>
-              {installed.map((m) => (
-                <ModelCard key={m.id} m={m} onChange={reload} />
-              ))}
-              <p className="small faint" style={{ marginTop: 18, textAlign: "center" }}>
-                Drop any whisper.cpp <span className="mono">.bin</span> file into the model folder and click Rescan.
-              </p>
-            </div>
+            <>
+              {installed.length === 0 ? (
+                <div className="card" style={{ textAlign: "center", padding: "32px 20px" }}>
+                  <p style={{ margin: "0 0 8px", fontSize: "15px", color: "var(--text-1)", fontWeight: 500 }}>
+                    No speech models installed
+                  </p>
+                  <p className="small muted" style={{ margin: "0 0 16px", maxWidth: "44ch", marginLeft: "auto", marginRight: "auto" }}>
+                    Download one below or drop a whisper.cpp <span className="mono">.bin</span> file into the model folder.
+                  </p>
+                  <button className="btn btn--ghost" onClick={openFolder}>
+                    Open model folder
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  {installed.map((m) => (
+                    <InstalledCard
+                      key={m.id}
+                      m={m}
+                      recommended={benchReport?.recommendedId === m.id}
+                      onChange={reload}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {available.length > 0 && (
+                <section className="section">
+                  <div className="section__head">
+                    <h2>Available models</h2>
+                    <span className="chip">
+                      <span className={`dot ${offlineMode ? "dot--ready" : "dot--warming"}`} />
+                      {offlineMode ? "Offline mode on" : "Downloads ready"}
+                    </span>
+                  </div>
+                  {available.map((m) => {
+                    const isDownloading = downloading?.id === m.id;
+                    const pct =
+                      isDownloading && downloading.totalBytes
+                        ? Math.min(100, Math.round((downloading.downloadedBytes / downloading.totalBytes) * 100))
+                        : 0;
+                    return (
+                      <div className="card" key={m.id}>
+                        <div className="row-between" style={{ alignItems: "center" }}>
+                          <div>
+                            <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 600 }}>{m.name}</h2>
+                            <div className="model__meta" style={{ margin: "4px 0 0" }}>
+                              <span>{fmtSize(m.sizeBytes)}</span>
+                              <span>~{m.memoryMb} MB RAM</span>
+                              <span>{m.languages.includes("multilingual") ? "Multilingual" : "English"}</span>
+                            </div>
+                          </div>
+                          <div className="actions">
+                            {isDownloading ? (
+                              <>
+                                <span className="mono small muted">{pct}%</span>
+                                <button
+                                  className="btn btn--ghost btn--sm"
+                                  onClick={() => core.cancelModelDownload()}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                className="btn btn--ghost btn--sm"
+                                disabled={downloading != null}
+                                onClick={() => setConsentModel(m)}
+                              >
+                                Download
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </section>
+              )}
+            </>
           );
         }}
       </Gate>
+
+      {consentModel && (
+        <Modal title={`Download ${consentModel.name}`} onClose={() => setConsentModel(null)}>
+          <p className="muted small" style={{ margin: "0 0 12px" }}>
+            Size: <strong>{fmtSize(consentModel.sizeBytes)}</strong> · License: {consentModel.license}
+          </p>
+          <p className="path" style={{ margin: "0 0 12px" }}>
+            {consentModel.source}
+          </p>
+          <p className="small muted" style={{ margin: 0 }}>
+            Verified by SHA-256 checksum before loading.
+            {offlineMode ? " Offline mode is currently enabled." : ""}
+          </p>
+          <div className="modal__actions">
+            <button className="btn btn--ghost" onClick={() => setConsentModel(null)}>
+              Cancel
+            </button>
+            {offlineMode ? (
+              <button className="btn btn--primary" onClick={() => startDownload(consentModel, true)}>
+                Allow & download
+              </button>
+            ) : (
+              <button className="btn btn--primary" onClick={() => startDownload(consentModel, false)}>
+                Download
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -5,15 +5,28 @@
 
 import type {
   AsrCapabilities,
+  AssistantReply,
+  AsyncCleanupEvent,
+  AuditRecord,
+  BenchmarkReport,
+  CleanupResult,
   DictationResult,
-  InputDevice,
+  DictionaryFile,
+  DownloadProgress,
   HistoryEntry,
+  InputDevice,
+  InsertResult,
+  LlmHealth,
+  McpStatus,
   ModelInfo,
   SessionSnapshot,
   Settings,
   ShortcutCaptureUpdate,
   ShortcutRole,
+  SpeechCoachReport,
   StorageInfo,
+  TranslationOutput,
+  VocabWord,
 } from "./types";
 
 export class CoreNotConnected extends Error {
@@ -68,6 +81,42 @@ export async function onAudioDevicesChanged(handler: () => void): Promise<() => 
   return listen("audio_devices_changed", () => handler());
 }
 
+/** Progress updates during consented model download. */
+export async function onModelDownloadProgress(
+  handler: (p: DownloadProgress) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<DownloadProgress>("model_download_progress", (e) => handler(e.payload));
+}
+
+/** Background AI cleanup completion for the latest history entry. */
+export async function onCleanupResult(
+  handler: (e: AsyncCleanupEvent) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<AsyncCleanupEvent>("cleanup_result", (e) => handler(e.payload));
+}
+
+/** Result emitted when a voice translation completes. */
+export async function onTranslationResult(
+  handler: (e: TranslationOutput) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<TranslationOutput>("translation_result", (e) => handler(e.payload));
+}
+
+/** Prompt dictated via assistant voice hotkey. */
+export async function onAssistantVoicePrompt(
+  handler: (prompt: string) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<{ prompt: string }>("assistant_voice_prompt", (e) => handler(e.payload.prompt));
+}
+
 export const core = {
   getSessionSnapshot: () => call<SessionSnapshot>("get_session_snapshot"),
   startDictation: () => call<void>("start_dictation"),
@@ -80,6 +129,10 @@ export const core = {
   listModels: () => call<ModelInfo[]>("list_models"),
   selectModel: (id: string) => call<void>("select_model", { id }),
   verifyModel: (id: string) => call<boolean>("verify_model", { id }),
+  downloadModel: (id: string, consent: boolean) => call<void>("download_model", { id, consent }),
+  cancelModelDownload: () => call<void>("cancel_model_download"),
+  removeModel: (id: string) => call<void>("remove_model", { id }),
+  benchmarkModels: () => call<BenchmarkReport>("benchmark_models"),
   asrCapabilities: () => call<AsrCapabilities>("asr_capabilities"),
   getModelDir: () => call<string>("get_model_dir"),
   openModelFolder: () => call<void>("open_model_folder"),
@@ -98,4 +151,42 @@ export const core = {
   /** Record the next keys pressed as a shortcut; updates arrive via onShortcutCapture. */
   startShortcutCapture: (role: ShortcutRole) => call<void>("start_shortcut_capture", { role }),
   cancelShortcutCapture: () => call<void>("cancel_shortcut_capture"),
+
+  llmHealth: () => call<LlmHealth>("llm_health"),
+  runCleanup: (historyId: string | null, text: string, action: string) =>
+    call<CleanupResult>("run_cleanup", { historyId, text, action }),
+  cancelLlm: () => call<void>("cancel_llm"),
+
+  startTranslation: () => call<void>("start_translation"),
+  translateText: (text: string, sourceLang: string, targetLang: string) =>
+    call<TranslationOutput>("translate_text", { text, sourceLang, targetLang }),
+
+  vocabReport: () => call<SpeechCoachReport>("vocab_report"),
+  vocabList: (status?: string) => call<VocabWord[]>("vocab_list", { status: status ?? null }),
+  vocabDiscover: () => call<VocabWord[]>("vocab_discover"),
+  vocabSetStatus: (word: string, status: string) => call<boolean>("vocab_set_status", { word, status }),
+  vocabDeleteProfile: () => call<number>("vocab_delete_profile"),
+  vocabDictionaries: () => call<DictionaryFile[]>("vocab_dictionaries"),
+  openDictionaryFolder: () => call<void>("open_dictionary_folder"),
+
+  startAssistantVoice: () => call<void>("start_assistant_voice"),
+  runAssistant: (
+    prompt: string,
+    selectedContext: string | null,
+    approval?: { tool: string; args: Record<string, unknown>; token: string } | null,
+  ) =>
+    call<AssistantReply>("run_assistant", {
+      prompt,
+      selectedContext,
+      approvedTool: approval?.tool ?? null,
+      approvedArgs: approval?.args ?? null,
+      approvalToken: approval?.token ?? null,
+    }),
+  insertAssistantText: (text: string) => call<InsertResult>("insert_assistant_text", { text }),
+  listAuditLog: () => call<AuditRecord[]>("list_audit_log"),
+
+  mcpStatus: () => call<McpStatus>("mcp_status"),
+  mcpStartHttp: (port?: number) => call<McpStatus>("mcp_start_http", { port: port ?? null }),
+  mcpStopHttp: () => call<McpStatus>("mcp_stop_http"),
+  mcpRegenerateToken: () => call<McpStatus>("mcp_regenerate_token"),
 };

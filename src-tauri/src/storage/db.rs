@@ -2,7 +2,7 @@
 //! (`PRAGMA user_version`), parameterized queries only. Model weights never go in here.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -34,10 +34,39 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE TRIGGER history_raw_immutable BEFORE UPDATE OF raw_transcript ON history
      BEGIN SELECT RAISE(ABORT, 'raw_transcript is immutable'); END;",
+    // v2: P3 vocabulary coach + P4/P5 security policy audit log + metadata
+    "CREATE TABLE vocab_words (
+         word            TEXT PRIMARY KEY,
+         lemma           TEXT NOT NULL,
+         pos             TEXT NOT NULL DEFAULT '',
+         definition      TEXT NOT NULL DEFAULT '',
+         register        TEXT NOT NULL DEFAULT 'everyday',
+         example         TEXT NOT NULL DEFAULT '',
+         original_phrase TEXT NOT NULL DEFAULT '',
+         reason          TEXT NOT NULL DEFAULT '',
+         differences     TEXT NOT NULL DEFAULT '',
+         status          TEXT NOT NULL,
+         practice_count  INTEGER NOT NULL DEFAULT 0,
+         updated_at      TEXT NOT NULL
+     );
+     CREATE INDEX vocab_status ON vocab_words(status);
+     CREATE TABLE policy_audit_log (
+         id          INTEGER PRIMARY KEY AUTOINCREMENT,
+         created_at  TEXT NOT NULL,
+         tool_name   TEXT NOT NULL,
+         args_sha256 TEXT NOT NULL,
+         decision    TEXT NOT NULL,
+         reason      TEXT NOT NULL
+     );
+     CREATE TABLE kv_meta (
+         key   TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     );",
 ];
 
+#[derive(Clone)]
 pub struct Store {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,10 +94,13 @@ impl Store {
     }
 
     fn init(mut conn: Connection) -> R<Self> {
+        conn.pragma_update(None, "busy_timeout", 3000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     pub fn schema_version(&self) -> R<u32> {
@@ -225,6 +257,255 @@ impl Store {
         )?;
         Ok(())
     }
+
+    // ---- history search ----
+
+    pub fn search_history(&self, query: &str, limit: usize) -> R<Vec<HistoryEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let needle = format!("%{}%", query.trim().to_lowercase());
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, raw_transcript, edited_text, duration_ms, language
+             FROM history
+             WHERE lower(raw_transcript) LIKE ?1 OR lower(coalesce(edited_text, '')) LIKE ?1
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![needle, limit as i64], |r| {
+            Ok(HistoryEntry {
+                id: r.get(0)?,
+                created_at: r.get(1)?,
+                raw_transcript: r.get(2)?,
+                edited_text: r.get(3)?,
+                duration_ms: r.get::<_, i64>(4)? as u64,
+                language: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ---- P3 vocabulary ----
+
+    pub fn upsert_vocab_word(&self, w: &VocabWord) -> R<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO vocab_words (word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(word) DO UPDATE SET
+                 lemma = excluded.lemma,
+                 pos = excluded.pos,
+                 definition = excluded.definition,
+                 register = excluded.register,
+                 example = excluded.example,
+                 original_phrase = excluded.original_phrase,
+                 reason = excluded.reason,
+                 differences = excluded.differences,
+                 status = excluded.status,
+                 practice_count = excluded.practice_count,
+                 updated_at = excluded.updated_at",
+            params![
+                w.word,
+                w.lemma,
+                w.pos,
+                w.definition,
+                w.register,
+                w.example,
+                w.original_phrase,
+                w.reason,
+                w.differences,
+                w.status,
+                w.practice_count as i64,
+                w.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_vocab_status(&self, word: &str, status: &str, increment_practice: bool) -> R<bool> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let n = if increment_practice {
+            self.conn.lock().unwrap().execute(
+                "UPDATE vocab_words SET status = ?2, practice_count = practice_count + 1, updated_at = ?3 WHERE lower(word) = lower(?1)",
+                params![word, status, now],
+            )?
+        } else {
+            self.conn.lock().unwrap().execute(
+                "UPDATE vocab_words SET status = ?2, updated_at = ?3 WHERE lower(word) = lower(?1)",
+                params![word, status, now],
+            )?
+        };
+        Ok(n > 0)
+    }
+
+    pub fn list_vocab_words(&self, status_filter: Option<&str>) -> R<Vec<VocabWord>> {
+        let conn = self.conn.lock().unwrap();
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<VocabWord> {
+            Ok(VocabWord {
+                word: r.get(0)?,
+                lemma: r.get(1)?,
+                pos: r.get(2)?,
+                definition: r.get(3)?,
+                register: r.get(4)?,
+                example: r.get(5)?,
+                original_phrase: r.get(6)?,
+                reason: r.get(7)?,
+                differences: r.get(8)?,
+                status: r.get(9)?,
+                practice_count: r.get::<_, i64>(10)? as u32,
+                updated_at: r.get(11)?,
+            })
+        };
+        if let Some(st) = status_filter {
+            let mut stmt = conn.prepare(
+                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+                 FROM vocab_words WHERE status = ?1 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map(params![st], map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+                 FROM vocab_words ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], map_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+    }
+
+    pub fn get_vocab_word(&self, word: &str) -> R<Option<VocabWord>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+                 FROM vocab_words WHERE lower(word) = lower(?1)",
+                params![word],
+                |r| {
+                    Ok(VocabWord {
+                        word: r.get(0)?,
+                        lemma: r.get(1)?,
+                        pos: r.get(2)?,
+                        definition: r.get(3)?,
+                        register: r.get(4)?,
+                        example: r.get(5)?,
+                        original_phrase: r.get(6)?,
+                        reason: r.get(7)?,
+                        differences: r.get(8)?,
+                        status: r.get(9)?,
+                        practice_count: r.get::<_, i64>(10)? as u32,
+                        updated_at: r.get(11)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn search_vocab_words(&self, query: &str, limit: usize) -> R<Vec<VocabWord>> {
+        let conn = self.conn.lock().unwrap();
+        let needle = format!("%{}%", query.trim().to_lowercase());
+        let mut stmt = conn.prepare(
+            "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+             FROM vocab_words
+             WHERE lower(word) LIKE ?1 OR lower(definition) LIKE ?1 OR lower(reason) LIKE ?1
+             ORDER BY updated_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![needle, limit as i64], |r| {
+            Ok(VocabWord {
+                word: r.get(0)?,
+                lemma: r.get(1)?,
+                pos: r.get(2)?,
+                definition: r.get(3)?,
+                register: r.get(4)?,
+                example: r.get(5)?,
+                original_phrase: r.get(6)?,
+                reason: r.get(7)?,
+                differences: r.get(8)?,
+                status: r.get(9)?,
+                practice_count: r.get::<_, i64>(10)? as u32,
+                updated_at: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delete_vocab_profile(&self) -> R<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM vocab_words", [])?;
+        conn.execute_batch("VACUUM")?;
+        Ok(n)
+    }
+
+    // ---- P4/P5 policy audit log & metadata ----
+
+    pub fn append_audit_log(&self, rec: &AuditRecord) -> R<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO policy_audit_log (created_at, tool_name, args_sha256, decision, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![rec.created_at, rec.tool_name, rec.args_sha256, rec.decision, rec.reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_audit_log(&self, limit: usize) -> R<Vec<AuditRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT created_at, tool_name, args_sha256, decision, reason
+             FROM policy_audit_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(AuditRecord {
+                created_at: r.get(0)?,
+                tool_name: r.get(1)?,
+                args_sha256: r.get(2)?,
+                decision: r.get(3)?,
+                reason: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn get_meta(&self, key: &str) -> R<Option<String>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT value FROM kv_meta WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> R<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO kv_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VocabWord {
+    pub word: String,
+    pub lemma: String,
+    pub pos: String,
+    pub definition: String,
+    pub register: String,
+    pub example: String,
+    pub original_phrase: String,
+    pub reason: String,
+    pub differences: String,
+    pub status: String,
+    pub practice_count: u32,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRecord {
+    pub created_at: String,
+    pub tool_name: String,
+    pub args_sha256: String,
+    pub decision: String,
+    pub reason: String,
 }
 
 fn migrate(conn: &mut Connection) -> R<()> {

@@ -43,6 +43,7 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
 function SettingsForm({ initial }: { initial: SettingsT }) {
   const [s, setS] = useState(initial);
   const [devices, reloadDevices] = useCore(() => core.listInputDevices(), []);
+  const [llmStatus, setLlmStatus] = useState<{ text: string; isLocal: boolean; models: string[] } | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -145,10 +146,120 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
         <Row label="Use GPU" hint="Faster transcription when supported; falls back to CPU automatically">
           <Switch label="Use GPU" checked={s.preferGpu} onChange={(v) => save({ preferGpu: v })} />
         </Row>
+        <Row label="Punctuation" hint="Include sentence punctuation">
+          <Switch label="Punctuation" checked={s.punctuation} onChange={(v) => save({ punctuation: v })} />
+        </Row>
+        <Row label="Auto-capitalize" hint="Capitalize the first word of dictations">
+          <Switch label="Auto-capitalize" checked={s.autoCapitalize} onChange={(v) => save({ autoCapitalize: v })} />
+        </Row>
+        <Row label="Remove filler words" hint="Strip um, uh, erm before inserting (raw transcript stays intact)">
+          <Switch label="Remove filler words" checked={s.removeFillerWords} onChange={(v) => save({ removeFillerWords: v })} />
+        </Row>
+      </div>
+
+      <div className="group__title">AI Cleanup (Local LLM)</div>
+      <div className="group">
+        <Row label="Auto-cleanup mode" hint="Runs asynchronously after insertion; raw transcript is always kept">
+          <Select
+            label="Auto-cleanup mode"
+            value={s.aiCleanupMode}
+            onChange={(v) => save({ aiCleanupMode: v as SettingsT["aiCleanupMode"] })}
+            options={[
+              { value: "off", label: "Off (raw)" },
+              { value: "light", label: "Light cleanup" },
+              { value: "full", label: "Full polish" },
+            ]}
+          />
+        </Row>
+        <Row label="Provider">
+          <Select
+            label="LLM provider"
+            value={s.llmProviderKind}
+            onChange={(v) => save({ llmProviderKind: v as SettingsT["llmProviderKind"] })}
+            options={[
+              { value: "ollama", label: "Ollama" },
+              { value: "openai-compat", label: "OpenAI-compatible (llama.cpp)" },
+            ]}
+          />
+        </Row>
+        <Row
+          label="Endpoint"
+          hint={
+            <span className={`chip ${llmStatus ? (llmStatus.isLocal ? "chip--local" : "chip--network") : ""}`}>
+              {llmStatus ? llmStatus.text : "Loopback URL for local Ollama or llama.cpp"}
+            </span>
+          }
+        >
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              className="input mono"
+              value={s.llmEndpoint}
+              onChange={(e) => setS({ ...s, llmEndpoint: e.target.value })}
+              onBlur={() => save({ llmEndpoint: s.llmEndpoint })}
+              placeholder="http://127.0.0.1:11434"
+            />
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => {
+                core.updateSettings({ llmEndpoint: s.llmEndpoint, llmProviderKind: s.llmProviderKind })
+                  .then(() => core.llmHealth())
+                  .then((h) => {
+                    setLlmStatus({
+                      isLocal: h.isLocal,
+                      models: h.models,
+                      text: h.reachable
+                        ? `${h.isLocal ? "Local" : "Remote"} · ${h.models.length} model(s)`
+                        : `Unavailable (${h.error ?? "unreachable"})`,
+                    });
+                    if (h.reachable && !s.llmModel && h.models[0]) {
+                      save({ llmModel: h.models[0] });
+                    }
+                  })
+                  .catch((e) => toast(errorText(e), "error"));
+              }}
+            >
+              Check
+            </button>
+          </div>
+        </Row>
+        <Row label="Model name">
+          {llmStatus && llmStatus.models.length > 0 ? (
+            <Select
+              label="LLM model"
+              value={s.llmModel}
+              onChange={(v) => save({ llmModel: v })}
+              options={llmStatus.models.map((m) => ({ value: m, label: m }))}
+            />
+          ) : (
+            <input
+              className="input mono"
+              value={s.llmModel}
+              onChange={(e) => setS({ ...s, llmModel: e.target.value })}
+              onBlur={() => save({ llmModel: s.llmModel })}
+              placeholder="llama3.2:3b"
+            />
+          )}
+        </Row>
+        <Row label="Custom prompt" hint="Optional writing style instruction">
+          <input
+            className="input"
+            value={s.cleanupPrompt}
+            onChange={(e) => setS({ ...s, cleanupPrompt: e.target.value })}
+            onBlur={() => save({ cleanupPrompt: s.cleanupPrompt })}
+            placeholder="Keep technical terms verbatim"
+          />
+        </Row>
+        <Row label="Allow remote endpoint" hint="Off by default; only when Offline mode is off">
+          <Switch label="Allow remote endpoint" checked={s.llmAllowRemote} onChange={(v) => save({ llmAllowRemote: v })} />
+        </Row>
       </div>
 
       <div className="group__title">Privacy & App</div>
       <div className="group">
+        <Row label="Offline mode" hint="Block all remote downloads; local loopback AI stays available">
+          <Switch label="Offline mode" checked={s.offlineMode} onChange={(v) => save({ offlineMode: v })} />
+        </Row>
         <Row label="Save history" hint="Store transcripts locally on this device">
           <Switch label="Save history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
         </Row>

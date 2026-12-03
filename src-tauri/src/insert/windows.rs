@@ -114,7 +114,11 @@ fn inspect_foreground() -> Target {
         if pid == GetCurrentProcessId() {
             return Target { kind: TargetKind::OwnWindow, elevated_mismatch: false };
         }
-        let kind = classify_window_class(&window_class(hwnd));
+        let kind = if uia_is_password() {
+            TargetKind::SecureField
+        } else {
+            classify_window_class(&window_class(hwnd))
+        };
         let elevated_mismatch = !process_elevated(GetCurrentProcess()).unwrap_or(false) && {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if h.is_null() {
@@ -375,6 +379,7 @@ unsafe fn read_text() -> Option<String> {
 }
 
 fn paste(text: &str) -> Result<(), String> {
+    let before = uia_focused_value();
     let saved = with_clipboard(|| {
         // SAFETY: inside `with_clipboard`.
         let snap = unsafe { snapshot() };
@@ -386,7 +391,51 @@ fn paste(text: &str) -> Result<(), String> {
     let sent = send_paste_shortcut();
     sleep(PASTE_SETTLE);
     restore_if_unchanged(saved, ours);
-    sent
+    sent?;
+    if let (Some(b), Some(a)) = (before, uia_focused_value()) {
+        if b == a && !text.trim().is_empty() {
+            return Err("the focused control did not accept the paste".into());
+        }
+    }
+    Ok(())
+}
+
+// ---------- UI Automation inspection / verification ----------
+
+fn with_uia<T>(f: impl FnOnce(&windows::Win32::UI::Accessibility::IUIAutomation) -> Option<T>) -> Option<T> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let out = f(&uia);
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        out
+    }
+}
+
+fn uia_is_password() -> bool {
+    with_uia(|uia| unsafe {
+        let el = uia.GetFocusedElement().ok()?;
+        Some(el.CurrentIsPassword().ok()?.as_bool())
+    })
+    .unwrap_or(false)
+}
+
+fn uia_focused_value() -> Option<String> {
+    use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+    with_uia(|uia| unsafe {
+        let el = uia.GetFocusedElement().ok()?;
+        let pat: IUIAutomationValuePattern = el.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+        let val = pat.CurrentValue().ok()?;
+        Some(val.to_string())
+    })
 }
 
 /// Put the user's clipboard back, unless something else changed it after we set ours (then the

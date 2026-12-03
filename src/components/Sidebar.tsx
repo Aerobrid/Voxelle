@@ -1,13 +1,16 @@
 import { useState, type ReactNode } from "react";
 import { NAV_ITEMS, useAppStore, type SectionId } from "../state/store";
-import { IconChevron, IconHistory, IconHome, IconModels, IconSettings, IconStats } from "./Icons";
+import { IconAssistant, IconChevron, IconHistory, IconHome, IconModels, IconSettings, IconStats, IconTranslate, IconVocab } from "./Icons";
 
 const ICONS: Partial<Record<SectionId, ReactNode>> = {
   dashboard: <IconHome />,
   history: <IconHistory />,
+  translation: <IconTranslate />,
   stats: <IconStats />,
   models: <IconModels />,
   settings: <IconSettings />,
+  vocabulary: <IconVocab />,
+  assistant: <IconAssistant />,
 };
 
 export function Sidebar() {
@@ -31,21 +34,25 @@ export function Sidebar() {
         </button>
       ))}
 
-      <button className="side__group" aria-expanded={soonOpen} onClick={() => setSoonOpen(!soonOpen)}>
-        Coming soon
-        <IconChevron open={soonOpen} />
-      </button>
-      {soonOpen &&
-        planned.map((item) => (
-          <button
-            key={item.id}
-            className={`side__soon${section === item.id ? " side__soon--active" : ""}`}
-            onClick={() => setSection(item.id)}
-          >
-            {item.label}
-            <span className="tag tag--soon">planned</span>
+      {planned.length > 0 && (
+        <>
+          <button className="side__group" aria-expanded={soonOpen} onClick={() => setSoonOpen(!soonOpen)}>
+            Coming soon
+            <IconChevron open={soonOpen} />
           </button>
-        ))}
+          {soonOpen &&
+            planned.map((item) => (
+              <button
+                key={item.id}
+                className={`side__soon${section === item.id ? " side__soon--active" : ""}`}
+                onClick={() => setSection(item.id)}
+              >
+                {item.label}
+                <span className="tag tag--soon">planned</span>
+              </button>
+            ))}
+        </>
+      )}
 
       <div className="side__spacer" />
     </nav>

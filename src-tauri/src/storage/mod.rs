@@ -30,6 +30,33 @@ pub struct Settings {
     pub push_to_talk_hotkey: Option<String>,
     pub cancel_hotkey: Option<String>,
     pub offline_mode: bool,
+
+    // P1: Local AI cleanup
+    pub ai_cleanup_mode: String,
+    pub llm_provider_kind: String,
+    pub llm_endpoint: String,
+    pub llm_model: String,
+    pub llm_allow_remote: bool,
+    pub cleanup_prompt: String,
+
+    // P2: Voice translation
+    pub translate_hotkey: Option<String>,
+    pub translate_source_lang: String,
+    pub translate_target_lang: String,
+    pub translate_engine: String,
+
+    // P3: Word coach
+    pub vocab_paused: bool,
+    pub vocab_register: String,
+
+    // P4: Voice assistant
+    pub assistant_hotkey: Option<String>,
+    pub approved_folders: Vec<String>,
+
+    // P5: MCP server
+    pub mcp_http_enabled: bool,
+    pub mcp_http_port: u16,
+    pub mcp_allow_writes: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +79,28 @@ impl Default for Settings {
             push_to_talk_hotkey: Some("RightCtrl".into()),
             cancel_hotkey: Some("Escape".into()),
             offline_mode: true, // offline by default
+
+            ai_cleanup_mode: "off".into(),
+            llm_provider_kind: "ollama".into(),
+            llm_endpoint: "http://127.0.0.1:11434".into(),
+            llm_model: String::new(),
+            llm_allow_remote: false,
+            cleanup_prompt: String::new(),
+
+            translate_hotkey: None,
+            translate_source_lang: "auto".into(),
+            translate_target_lang: "en".into(),
+            translate_engine: "auto".into(),
+
+            vocab_paused: false,
+            vocab_register: "everyday".into(),
+
+            assistant_hotkey: None,
+            approved_folders: Vec::new(),
+
+            mcp_http_enabled: false,
+            mcp_http_port: 3847,
+            mcp_allow_writes: false,
         }
     }
 }

@@ -124,3 +124,23 @@ export const IconClose = () => (
     <path d="M6 6l12 12M18 6L6 18" />
   </Icon>
 );
+
+export const IconTranslate = () => (
+  <Icon>
+    <path d="M4 6h10M9 4v2c0 4.5-2.5 8-5 9.5M6.5 10c1 2.2 2.8 4 5 5" />
+    <path d="M13.5 19l3.2-8 3.3 8M14.5 16.5h4.5" />
+  </Icon>
+);
+
+export const IconVocab = () => (
+  <Icon>
+    <path d="M5 4.5h9a2.5 2.5 0 0 1 2.5 2.5v12.5l-4-2.5-4 2.5-3.5-2.5V4.5z" />
+    <path d="M8.5 9h5M8.5 12.5h3.5" />
+  </Icon>
+);
+
+export const IconAssistant = () => (
+  <Icon>
+    <path d="M12 3l2.2 5.3L19.5 10.5l-5.3 2.2L12 18l-2.2-5.3L4.5 10.5l5.3-2.2L12 3z" />
+  </Icon>
+);

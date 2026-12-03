@@ -5,9 +5,7 @@ Status vocabulary (principles.md #8): **implemented** · **experimental** · **p
 observed working by a command that was run. "experimental" = code + unit tests exist, not yet
 observed end-to-end in the running app.
 
-_Last updated: 2026-10-17 (session 5 — hook self-repair, Ctrl+Shift when unused, Stats double count; session 4 — shortcut rules + recorder dialog, startup repair of bad
-saved shortcuts, toasts, custom dropdown, bundled Inter/JetBrains Mono, Stats page, your-own-model
-support, GPU flash attention (−22% on Turbo), CPU advice, CUDA build attempt (blocked by toolchain))._
+_Last updated: 2026-12-03 (session 7 — completed P0 remaining items + P1 local AI cleanup + P2 dictation translation + P3 Word Coach + P4 voice assistant & PolicyEngine + P5 local MCP server & UI)._
 
 ## P0 — Reliable desktop dictation
 | Area | Feature | Status | Evidence / notes |
@@ -16,7 +14,7 @@ support, GPU flash attention (−22% on Turbo), CPU advice, CUDA build attempt (
 | 0.1 | Mic capture (cpal), downmix, resample to 16 kHz | implemented | 2026-10-15: one process-lifetime MTA audio thread; "System default" resolved to its concrete endpoint. `capture_repeat` 20/20 rounds + real app 6/6 start/stop (was failing from round 3 with RPC_E_CHANGED_MODE); full-length audio (was missing ~0.6 s at start). One real-voice user dictation succeeded before the fix. DSP unit-tested
 | 0.1 | Keep microphone ready (optional, default off) | implemented | `capture_repeat --keep`: next start 0 ms, closes after the idle timeout, cancel releases the mic. Settings dropdown not yet clicked through
 | 0.1 | "Starting mic…" until first audio + slow-mic hint | experimental | `first_audio_ms` measured per recording (probe); overlay label unit-tested; not yet seen during a real Bluetooth start-up
-| 0.1 | Input device selection + level meter | experimental | `list_input_devices`, Settings dropdown, 20 Hz level events; not yet observed |
+| 0.1 | Input device selection + hotplug + level meter | experimental | `list_input_devices` (default-first sorted), Windows `IMMNotificationClient` debounced `audio_devices_changed` event + Settings auto-refresh, BT/headset retry + idle-stream invalidation; live level events |
 | 0.1 | Device-disconnect recovery | experimental | cpal error → `disconnected` flag → session Failed + mic released; not exercised |
 | 0.1 | Stats: each dictation counted once | implemented (fix) | Was counted twice: StrictMode double-mount left a stale result listener (async subscribe). Fixed in App.tsx; tsc + 24 tests pass |
 | 0.1 | Global toggle / push-to-talk / cancel (Windows) | experimental | WH_KEYBOARD_LL hook + pure matcher (16 tests incl. Ctrl+Win chords + Start-menu mask). User's toggle hotkey started/stopped a real dictation once (2026-10-15); PTT/cancel/chords not yet exercised by a person |
@@ -38,11 +36,11 @@ support, GPU flash attention (−22% on Turbo), CPU advice, CUDA build attempt (
 | 0.2 | Cancellation | implemented | test: cancel mid-run → `Cancelled`, backend reusable; granularity = one encoder pass (upstream) |
 | 0.2 | Missing / corrupt model → clear error, no crash | implemented | 2 unit tests (missing file, garbage file) |
 | 0.2 | Model catalog, pinned SHA-256, GGML magic check, verify, select | implemented (core) | 6 model tests; 4 downloaded models matched pinned hashes |
-| 0.2 | In-app model download with consent | planned | Not built yet; Model Manager says so and shows the folder + file name |
-| 0.2 | Default model per machine + latency target | experimental | first run auto-selected large-v3-turbo (GPU build) via tested `recommend()`; preload at startup: 2.2 s to ready (36 s first time = one-time hash in debug build). Per-machine first-run benchmark still to do
-| 0.2 | Measured speed shown per model | experimental | recorded from real dictations into Model Manager; not yet observed |
+| 0.2 | In-app model download with consent | experimental | `net::download_file_verified` (WinHTTP HTTPS streaming on allowlisted `huggingface.co` hosts, `.part` temp file, size + SHA-256 verification, cancel) + Model Manager consent modal + progress bar |
+| 0.2 | Default model per machine + latency target | experimental | first run auto-selected large-v3-turbo (GPU build) via tested `recommend()`; `benchmark_models` IPC benchmarks installed models with a synthetic clip and updates `model_facts` + recommendation |
+| 0.2 | Measured speed shown per model | experimental | recorded from real dictations and `benchmark_models` into Model Manager |
 | 0.2 | Non-speech hallucination guard | implemented | energy gate (-45 dBFS) tested; whisper alone outputs "you" on noise (test documents it) |
-| 0.3 | Insertion ladder: type → paste → copy-only (Windows) | implemented (with known false positive) | `insert-probe.ps1` 19/20 exact (typed ASCII 5/5, Unicode+emoji 5/5, long paste 4/5, multi-line paste 5/5), user clipboard restored. 1 paste reported "inserted" without arriving → add UI Automation verification
+| 0.3 | Insertion ladder: type → paste → copy-only (Windows) | implemented (core) / experimental (UIA check) | `insert-probe.ps1` 19/20 exact; Windows adapter now uses UI Automation (`IUIAutomation`) to detect `CurrentIsPassword` secure fields (forces copy-only) and verifies `ValuePattern` reads back after `Ctrl+V` paste |
 | 0.3 | Result states inserted / copied-only / failed | implemented (logic) | never "inserted" for copy paths (tests) |
 | 0.3 | Copy buttons / copy-only fallback put text on the clipboard | implemented | 2026-10-15: real app `copy_text` IPC → read back by another process. Deliberate copies are normal Win+V history entries, verified by read-back before reporting success (2 real-clipboard tests). History Copy button not clicked yet (history was empty)
 | 0.3 | Elevated / terminal / remote-desktop / no-focus handling | experimental | detection code + tests for rules; not exercised against real elevated app |
@@ -51,7 +49,7 @@ support, GPU flash attention (−22% on Turbo), CPU advice, CUDA build attempt (
 | UI | v2 design: frameless window + own title bar, sidebar, voice orb, grouped settings, switches | implemented | ui-direction.md v2. Real app screenshots reviewed for Home (idle + recording), History, Settings, Models, Privacy. Title bar: maximize/restore and close→tray verified via the real buttons; minimize not exercised. Shortcuts saved in canonical form (test) |
 | UI | Toasts (copy, save, shortcut confirmations), custom rounded dropdown, recorder dialog, bundled Inter + JetBrains Mono | implemented | Real app screenshots 2026-10-17: Home, Settings (aligned key fields, open dropdown flips up near the edge), dialog states, toast after a shortcut save. Select type-ahead unit-tested. History Copy toast not clicked (would overwrite the user's clipboard) |
 | UI | Stats page (this session's timings, typical stop→text/speed, per-model measured speed); slow-mic note moved here from Home | implemented (empty + model table) / experimental (per-dictation rows) | Real app: empty state + model table with the measured Turbo CPU speed. Rows appear after a dictation (not run: would record the user's mic) |
-| 0.4 | Punctuation / capitalization / filler removal | planned | labeled "planned" in Settings
+| 0.4 | Punctuation / capitalization / filler removal | experimental | deterministic `postprocess.rs` wired to Settings toggles (`punctuation`, `autoCapitalize`, `removeFillerWords`); 3 unit tests pass |
 | 0.4 | SQLite persistence (settings, history, model facts, migrations, retention) | implemented | 9 storage tests incl. reopen-from-file, migration refusal of newer schema, SQL-injection text stored verbatim; DB created on real app start
 | DoD | End-to-end offline loop from another app, measured | planned | needs app run with mic + hotkey; see manual-tests.md |
 
@@ -79,15 +77,20 @@ WER is identical across models (the same 3 normalization misses: "nine"→"9", "
 | Clipboard save/restore safe | tested (real round-trip, sequence-number guard) |
 | Dictated text kept out of Win+V history / cloud clipboard | implemented (format flags), not independently verified |
 | Model format allowlist + SHA-256 | tested (GGML magic + pinned hashes for catalog models). Files the user adds: GGML magic + plain-file-in-folder check before every load, no hash exists — labeled "no published checksum" in the UI (decisions 2026-10-17) |
-| Network egress deny-by-default via single module | not yet used (no network code exists yet) |
-| Path canonicalize + allowlist (tools) | not yet (no tools until P4) |
-| Policy engine deny-by-default | not yet (P4) |
-| Red-team injection fixtures + malicious mock model | not yet (P4) |
+| Network egress deny-by-default via single module | tested | `src-tauri/src/net/mod.rs` (`guard_url` allows loopback HTTP even when offline, blocks non-allowlisted / insecure remote URLs; 4 unit tests pass) |
+| Path canonicalize + allowlist (tools) | tested | `policy::resolve_approved_path` canonicalizes paths and rejects traversal, `.ssh`/`.env`/`voxelle.db`, and forbidden roots (unit + red-team tests pass) |
+| Policy engine deny-by-default | tested | `src-tauri/src/policy/mod.rs` (`PolicyEngine` schemas, risk tiers, single-use arg-hash-bound approval tokens, 32 KB output cap, 5-call limit, SQLite `policy_audit_log`) |
+| Red-team injection fixtures + malicious mock model | tested | `assistant::red_team_tests` passes (prompt injections + self-approval spoofing blocked against `MaliciousMockModel`) |
 
-## Later priorities (visible as "planned" in UI until their session)
-| Priority | Status |
-|---|---|
-| P1 AI cleanup · P2 translation · P3 vocabulary · P4 assistant · P5 MCP · P6 performance/hardening | planned |
+## Later priorities
+| Priority | Status | Evidence / notes |
+|---|---|---|
+| P1 Local AI text cleanup & rewriting | experimental | `llm/mod.rs` (Ollama + OpenAI-compatible via `net::guard_url`), async `cleanup_result` post-dictation, Settings controls, Dashboard inline `Clean up` / `Concise` / `Pro` / `Original` (raw transcript immutable in SQLite); 2 unit tests pass |
+| P2 Dictation translation | experimental | `translate/mod.rs` + `asr::whisper` `set_translate` + `Translate` hotkey + `Translation` page + missing-model guard; 2 unit tests pass |
+| P3 Word Coach / Vocabulary | experimental | SQLite `vocab_words`, 20-entry seed + `<model_dir>/dictionaries/*.{json,tsv}` loader, `analyze_history`, discovery/ranking/known-word exclusion, `Word Coach` page; 4 unit tests pass |
+| P4 Voice AI assistant + PolicyEngine | experimental | `policy/mod.rs` + `assistant/mod.rs` + `Assistant` hotkey + explicit approval UI + approved folders + audit log; 5 unit/red-team tests pass |
+| P5 Local MCP server | experimental | `mcp/mod.rs` (`voxelle --mcp` stdio + optional loopback `127.0.0.1` HTTP with Host/Origin/Bearer auth, 6 scoped tools, `docs/mcp-setup.md`); 3 unit/integration tests pass |
+| P6 Performance & future | planned | Deferred post-feature hardening items |
 
 ## Project foundation
 | Item | Status | Evidence |

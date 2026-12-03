@@ -31,8 +31,11 @@ Status legend: **planned** = intended, not yet added to a manifest · **added** 
 | whisper-rs | 0.16.0 | Rust bindings to whisper.cpp (local ASR) | Unlicense | added, verified 2026-10-14 |
 | whisper-rs-sys (bundles whisper.cpp + ggml) | 0.15.0 | Builds/links whisper.cpp | Unlicense; whisper.cpp/ggml MIT | added, verified (whisper.cpp `LICENSE` = MIT) |
 | sha2 | 0.11.1 | SHA-256 model integrity verification | MIT OR Apache-2.0 | added, verified |
-| windows / windows-core (Windows only) | 0.62.2 | Core Audio `IMMNotificationClient` device hotplug notifications (already transitive via `cpal`) | MIT OR Apache-2.0 | added, already in `Cargo.lock` via `cpal` |
+| windows / windows-core (Windows only) | 0.62.2 | Core Audio `IMMNotificationClient` hotplug (`Win32_Media_Audio`), consented HTTPS model download (`Win32_Networking_WinHttp`), UI Automation password/paste check (`Win32_UI_Accessibility`, `Win32_System_Variant`) | MIT OR Apache-2.0 | added, already in `Cargo.lock` |
 | windows-sys (Windows only) | 0.61.2 | SendInput, clipboard, LL keyboard hook, token elevation | MIT OR Apache-2.0 | added, verified; already in tree via Tauri (no new code compiled) |
+| reqwest | 0.13 (default-features off, `json`) | Local/loopback HTTP calls to Ollama / OpenAI-compatible endpoints | MIT OR Apache-2.0 | added, already in `Cargo.lock` via Tauri |
+| tokio | 1 (`rt`, `rt-multi-thread`, `net`, `io-util`, `time`, `sync`) | Async HTTP client runtime + loopback MCP HTTP server (`127.0.0.1` only) | MIT | added, already in `Cargo.lock` via Tauri |
+| url | 2 | Strict scheme/host parsing in `net::guard_url` and MCP Origin validation | MIT OR Apache-2.0 | added, already in `Cargo.lock` via Tauri |
 | hound (dev-dependency) | 3.5.1 | Read WAV corpus in the ASR benchmark tool only | Apache-2.0 | added (dev only, not shipped) |
 | rusqlite (feature `bundled`, builds libsqlite3-sys) | 0.40.2 | SQLite storage: settings, history, model facts; migrations; parameterized queries | MIT (rusqlite, libsqlite3-sys); SQLite itself public domain | added, verified 2026-10-14 |
 

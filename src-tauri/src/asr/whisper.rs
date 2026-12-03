@@ -127,15 +127,21 @@ impl SpeechBackend for WhisperBackend {
         Ok(())
     }
 
-    fn transcribe(
+    fn transcribe_with_translate(
         &mut self,
         pcm_16k: &[f32],
         language: Option<&str>,
+        translate_to_en: bool,
         cancel: &CancelToken,
     ) -> Result<Transcription, AsrError> {
         let loaded = self.loaded.as_mut().ok_or(AsrError::NoModel)?;
         if cancel.is_cancelled() {
             return Err(AsrError::Cancelled);
+        }
+        if translate_to_en && !loaded.multilingual {
+            return Err(AsrError::Failed(
+                "The active Whisper model is English-only. Select a multilingual model in Models to translate speech.".into(),
+            ));
         }
         let language = match language {
             Some(code) if !valid_language(code) => {
@@ -149,7 +155,7 @@ impl SpeechBackend for WhisperBackend {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_n_threads(self.threads as i32);
         params.set_language(Some(language.unwrap_or("auto")));
-        params.set_translate(false);
+        params.set_translate(translate_to_en);
         params.set_no_context(true); // each dictation is independent
         params.set_no_timestamps(true);
         params.set_suppress_nst(true);
