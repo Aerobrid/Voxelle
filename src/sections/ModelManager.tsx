@@ -11,44 +11,8 @@ function fmtSize(bytes: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`;
 }
 
-function formatModelMarkdown(m: ModelInfo): string {
-  const fileName = m.path
-    ? m.path.split(/[/\\]/).pop()
-    : m.userAdded
-      ? m.id.replace(/^file:/, "")
-      : m.name;
-  const lines: string[] = [
-    `Name:        ${m.name}`,
-    `File:        ${fileName}`,
-    `Size:        ${fmtSize(m.sizeBytes)} (${m.sizeBytes.toLocaleString()} bytes)`,
-  ];
-  if (m.memoryMb > 0) {
-    lines.push(`Memory:      ~${m.memoryMb} MB while loaded`);
-  }
-  if (m.languages.length > 0) {
-    lines.push(`Language:    ${m.languages.join(", ")}`);
-  }
-  if (m.measuredRtf != null) {
-    lines.push(`Benchmark:   ${speedText(m.measuredRtf)} (${m.measuredBackend ?? "CPU"})`);
-  }
-  if (m.userAdded) {
-    lines.push(`Format:      whisper.cpp GGML (.bin)`);
-    lines.push(`Source:      Custom (user-imported file)`);
-  } else {
-    lines.push(`License:     ${m.license}`);
-    if (m.sha256) {
-      lines.push(`SHA-256:     ${m.sha256}`);
-    }
-  }
-  if (m.path) {
-    lines.push(`Path:        ${m.path}`);
-  }
-  return lines.join("\n");
-}
-
 function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const select = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -57,25 +21,34 @@ function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
     core.selectModel(m.id).then(
       () => {
         setBusy(null);
-        toast(`Now using ${m.name}.`);
+        toast(`Selected ${m.name}`);
         onChange();
       },
-      (e) => {
+      (err) => {
         setBusy(null);
-        toast(errorText(e), "error");
+        toast(errorText(err), "error");
       },
     );
   };
 
-  const specMarkdown = formatModelMarkdown(m);
-
-  const copyDetails = (e: React.MouseEvent) => {
+  const verify = (e: React.MouseEvent) => {
     e.stopPropagation();
-    core.copyText(specMarkdown);
-    setCopied(true);
-    toast("Model details copied to clipboard.");
-    setTimeout(() => setCopied(false), 2000);
+    if (busy != null) return;
+    setBusy("verify");
+    core.verifyModel(m.id).then(
+      (ok) => {
+        setBusy(null);
+        toast(ok ? "Checksum verified" : "Checksum mismatch", ok ? "ok" : "error");
+        onChange();
+      },
+      (err) => {
+        setBusy(null);
+        toast(errorText(err), "error");
+      },
+    );
   };
+
+  const langLabel = m.languages.includes("multilingual") ? "Multilingual" : "English";
 
   return (
     <div
@@ -84,48 +57,47 @@ function ModelCard({ m, onChange }: { m: ModelInfo; onChange: () => void }) {
     >
       <div className="row-between" style={{ alignItems: "center" }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>{m.name}</h2>
-          {m.measuredRtf != null && (
-            <p className="small muted" style={{ margin: "4px 0 0" }}>
-              Speed: {speedText(m.measuredRtf)} ({m.measuredBackend ?? "CPU"})
-            </p>
-          )}
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 600 }}>{m.name}</h2>
+            {m.userAdded && <span className="tag">Custom</span>}
+            {m.integrityVerified && <span className="tag tag--ok">Verified</span>}
+          </div>
+          <div className="model__meta" style={{ margin: "4px 0 0" }}>
+            <span>{fmtSize(m.sizeBytes)}</span>
+            {m.memoryMb > 0 && <span>~{m.memoryMb} MB RAM</span>}
+            <span>{langLabel}</span>
+            {m.measuredRtf != null && (
+              <span>
+                {speedText(m.measuredRtf)} ({m.measuredBackend ?? "CPU"})
+              </span>
+            )}
+          </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="actions">
           {m.selected ? (
-            <span className="tag tag--accent">In use</span>
+            <span className="tag tag--accent">Active</span>
           ) : (
-            <button
-              className="btn btn--primary btn--sm"
-              disabled={busy != null}
-              onClick={select}
-            >
-              {busy === "select" ? "Selecting…" : "Use this model"}
+            <button className="btn btn--primary btn--sm" disabled={busy != null} onClick={select}>
+              {busy === "select" ? "Loading…" : "Select"}
             </button>
           )}
         </div>
       </div>
 
-      <details className="details" style={{ marginTop: 12 }}>
-        <summary style={{ cursor: "pointer", fontSize: "12px", color: "var(--text-3)", userSelect: "none" }}>
-          File details
-        </summary>
-        <div className="model-spec-box">
-          <div className="model-spec-box__header">
-            <span>model-spec.md</span>
-            <button
-              type="button"
-              className="btn btn--ghost btn--xs"
-              onClick={copyDetails}
-              title="Copy markdown specifications"
-            >
-              {copied ? "Copied!" : "Copy"}
+      <details className="details" onClick={(e) => e.stopPropagation()}>
+        <summary>Details</summary>
+        <dl className="metrics">
+          <div><dt>License</dt><dd>{m.license}</dd></div>
+          {m.path && <div style={{ gridColumn: "1 / -1" }}><dt>Path</dt><dd className="path">{m.path}</dd></div>}
+          {m.sha256 && <div style={{ gridColumn: "1 / -1" }}><dt>SHA-256</dt><dd className="path">{m.sha256}</dd></div>}
+        </dl>
+        {!m.userAdded && !m.integrityVerified && (
+          <div style={{ marginTop: 10 }}>
+            <button type="button" className="btn btn--ghost btn--sm" disabled={busy != null} onClick={verify}>
+              {busy === "verify" ? "Verifying…" : "Verify checksum"}
             </button>
           </div>
-          <pre className="model-spec-box__code">
-            {specMarkdown}
-          </pre>
-        </div>
+        )}
       </details>
     </div>
   );
@@ -154,7 +126,7 @@ export function ModelManager() {
     <div className="page">
       <div className="page__head">
         <h1>Models</h1>
-        <p className="sub">Speech models run locally on this computer.</p>
+        <p className="sub">Local speech models on this device.</p>
       </div>
       <div className="tiles" style={{ marginBottom: 18 }}>
         <div className="tile">
@@ -162,7 +134,7 @@ export function ModelManager() {
           <div className="tile__value">
             {caps.status === "ok"
               ? caps.data.gpuCompiled
-                ? `GPU (${caps.data.gpuBackend ?? "Vulkan"}) · ${caps.data.gpuActive ? "in use" : "ready"}`
+                ? `GPU (${caps.data.gpuBackend ?? "Vulkan"}) · ${caps.data.gpuActive ? "active" : "ready"}`
                 : "CPU"
               : "—"}
           </div>
@@ -188,10 +160,10 @@ export function ModelManager() {
             return (
               <div className="card" style={{ textAlign: "center", padding: "36px 20px" }}>
                 <p style={{ margin: "0 0 8px", fontSize: "15px", color: "var(--text-1)", fontWeight: 500 }}>
-                  No speech models installed yet
+                  No speech models found
                 </p>
-                <p className="small muted" style={{ margin: "0 0 16px", maxWidth: "48ch", marginLeft: "auto", marginRight: "auto" }}>
-                  Add a whisper.cpp model file (<code>.bin</code>) to your model folder, then click Rescan to use it.
+                <p className="small muted" style={{ margin: "0 0 16px", maxWidth: "44ch", marginLeft: "auto", marginRight: "auto" }}>
+                  Drop a whisper.cpp <span className="mono">.bin</span> model into the model folder, then click Rescan.
                 </p>
                 <button className="btn btn--primary" onClick={openFolder}>
                   Open model folder
@@ -205,8 +177,8 @@ export function ModelManager() {
               {installed.map((m) => (
                 <ModelCard key={m.id} m={m} onChange={reload} />
               ))}
-              <p className="small muted" style={{ marginTop: 20, textAlign: "center" }}>
-                To add more models, drop any whisper.cpp <span className="mono">.bin</span> file into your model folder and click Rescan.
+              <p className="small faint" style={{ marginTop: 18, textAlign: "center" }}>
+                Drop any whisper.cpp <span className="mono">.bin</span> file into the model folder and click Rescan.
               </p>
             </div>
           );

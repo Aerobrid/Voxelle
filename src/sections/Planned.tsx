@@ -7,7 +7,7 @@ export function Planned({ title, note }: { title: string; note: string }) {
         </h1>
         <p className="sub">{note}</p>
       </div>
-      <div className="empty">Not built yet. This page shows no made-up data.</div>
+      <div className="empty">Coming soon — not implemented yet.</div>
     </div>
   );
 }

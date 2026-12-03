@@ -1,5 +1,5 @@
 import { useState, useEffect, type ReactNode } from "react";
-import { core } from "../ipc/bridge";
+import { core, onAudioDevicesChanged } from "../ipc/bridge";
 import type { Settings as SettingsT } from "../ipc/types";
 import { errorText, useCore } from "../state/useCore";
 import { Gate } from "../components/Gate";
@@ -12,7 +12,7 @@ import { toast } from "../state/store";
 const KEEP_UNTIL_QUIT = 4294967295;
 
 const LANGUAGES: Array<[string, string]> = [
-  ["auto", "Detect automatically"],
+  ["auto", "Auto-detect"],
   ["en", "English"],
   ["es", "Spanish"],
   ["fr", "French"],
@@ -27,8 +27,7 @@ const LANGUAGES: Array<[string, string]> = [
   ["ko", "Korean"],
 ];
 
-/** One settings row: label + explanation on the left, the control on the right. Not a <label>,
- *  so rows with several buttons never forward clicks to the first one. */
+/** One settings row: label + explanation on the left, the control on the right. */
 function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="field">
@@ -41,31 +40,30 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
   );
 }
 
-function Planned({ label, hint }: { label: string; hint: string }) {
-  return (
-    <Row label={label} hint={hint}>
-      <span className="tag tag--soon">planned</span>
-    </Row>
-  );
-}
-
 function SettingsForm({ initial }: { initial: SettingsT }) {
   const [s, setS] = useState(initial);
   const [devices, reloadDevices] = useCore(() => core.listInputDevices(), []);
 
-  // Native OS devicechange listener (interrupt-driven via Windows Core Audio / WASAPI)
   useEffect(() => {
-    const onDeviceChange = () => reloadDevices();
+    let disposed = false;
+    let unsub: (() => void) | undefined;
+    onAudioDevicesChanged(() => {
+      if (!disposed) reloadDevices();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unsub = fn;
+    });
+
+    const onFocus = () => reloadDevices();
     const media = typeof navigator !== "undefined" ? navigator.mediaDevices : null;
-    if (media?.addEventListener) {
-      media.addEventListener("devicechange", onDeviceChange);
-    }
-    window.addEventListener("focus", onDeviceChange);
+    media?.addEventListener?.("devicechange", onFocus);
+    window.addEventListener("focus", onFocus);
+
     return () => {
-      if (media?.removeEventListener) {
-        media.removeEventListener("devicechange", onDeviceChange);
-      }
-      window.removeEventListener("focus", onDeviceChange);
+      disposed = true;
+      unsub?.();
+      media?.removeEventListener?.("devicechange", onFocus);
+      window.removeEventListener("focus", onFocus);
     };
   }, [reloadDevices]);
 
@@ -75,18 +73,19 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
     core.updateSettings(patch).then(setS, (e) => toast(`Not saved: ${errorText(e)}`, "error"));
   };
 
+  const defaultDevice = devices.status === "ok" ? devices.data.find((d) => d.isDefault) : undefined;
+
   return (
     <>
-
       <div className="group__title">Shortcuts</div>
       <div className="group">
-        <Row label="Push to talk" hint="Hold to dictate, release to insert">
+        <Row label="Push to talk" hint="Hold to talk, release to insert">
           <ShortcutRecorder role="pushToTalk" label="Push to talk" value={s.pushToTalkHotkey} allowClear onSave={(v) => saveShortcut({ pushToTalkHotkey: v })} />
         </Row>
-        <Row label="Hands-free" hint="Press once to start, again to stop">
+        <Row label="Hands-free" hint="Press to start and stop">
           <ShortcutRecorder role="toggle" label="Hands-free" value={s.toggleHotkey} allowClear onSave={(v) => saveShortcut({ toggleHotkey: v })} />
         </Row>
-        <Row label="Cancel" hint="Only while dictating — otherwise the key works as usual">
+        <Row label="Cancel" hint="Active only while dictating">
           <ShortcutRecorder role="cancel" label="Cancel" value={s.cancelHotkey} allowClear onSave={(v) => saveShortcut({ cancelHotkey: v })} />
         </Row>
       </div>
@@ -100,7 +99,7 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
               value={s.inputDeviceId ?? ""}
               onChange={(v) => save({ inputDeviceId: v || null })}
               options={[
-                { value: "", label: "System default" },
+                { value: "", label: defaultDevice ? `System default (${defaultDevice.name})` : "System default" },
                 ...(devices.status === "ok"
                   ? devices.data.map((d) => ({ value: d.id, label: d.name + (d.isDefault ? " (default)" : "") }))
                   : []),
@@ -115,19 +114,19 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
           </div>
         </Row>
         <Row
-          label="Keep microphone ready"
-          hint="Use this if your first words get cut off (common with Bluetooth headsets). While ready, Windows shows the mic as in use and Bluetooth audio drops to call quality. Nothing is recorded until you dictate."
+          label="Keep mic ready"
+          hint="Prevents clipped starts on Bluetooth headsets. Keeps the mic active while idle."
         >
           <Select
-            label="Keep microphone ready"
+            label="Keep mic ready"
             value={String(s.keepMicReadySecs)}
             onChange={(v) => save({ keepMicReadySecs: Number(v) })}
             options={[
               { value: "0", label: "Off" },
-              { value: "60", label: "For 1 minute" },
-              { value: "300", label: "For 5 minutes" },
-              { value: "1800", label: "For 30 minutes" },
-              { value: String(KEEP_UNTIL_QUIT), label: "Until Voxelle quits" },
+              { value: "60", label: "1 minute" },
+              { value: "300", label: "5 minutes" },
+              { value: "1800", label: "30 minutes" },
+              { value: String(KEEP_UNTIL_QUIT), label: "Until quit" },
             ]}
           />
         </Row>
@@ -143,26 +142,19 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             options={LANGUAGES.map(([value, label]) => ({ value, label }))}
           />
         </Row>
-        <Row label="Use the GPU" hint="Much faster when available. Falls back to the CPU automatically.">
-          <Switch label="Use the GPU" checked={s.preferGpu} onChange={(v) => save({ preferGpu: v })} />
-        </Row>
-        <Planned label="Punctuation & capitalization" hint="Automatic for now; controls come later" />
-        <Planned label="Remove filler words" hint="Optional cleanup, off by default" />
-      </div>
-
-      <div className="group__title">History</div>
-      <div className="group">
-        <Row label="Save transcript history" hint="When off, transcripts are typed directly and never stored to disk">
-          <Switch label="Save transcript history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
+        <Row label="Use GPU" hint="Faster transcription when supported; falls back to CPU automatically">
+          <Switch label="Use GPU" checked={s.preferGpu} onChange={(v) => save({ preferGpu: v })} />
         </Row>
       </div>
 
-      <div className="group__title">App</div>
+      <div className="group__title">Privacy & App</div>
       <div className="group">
-        <Row label="Keep running in the tray when closed" hint="Shortcuts keep working with the window closed. Quit from the tray icon.">
-          <Switch label="Keep running in the tray" checked={s.closeToTray} onChange={(v) => save({ closeToTray: v })} />
+        <Row label="Save history" hint="Store transcripts locally on this device">
+          <Switch label="Save history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
         </Row>
-        <Planned label="Start Voxelle when I sign in" hint="Coming soon" />
+        <Row label="Keep in tray on close" hint="Keep shortcuts active after closing the window">
+          <Switch label="Keep in tray on close" checked={s.closeToTray} onChange={(v) => save({ closeToTray: v })} />
+        </Row>
       </div>
     </>
   );

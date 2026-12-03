@@ -107,15 +107,12 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     emit(app, &session.snapshot());
     drop(session);
     eprintln!("[voxelle] recording started ({start_latency_ms} ms)");
-    *LAST_START_LATENCY.lock().unwrap() = start_latency_ms;
-    *LAST_MIC_WAS_READY.lock().unwrap() = was_open;
+    st.last_start_latency_ms.store(start_latency_ms, std::sync::atomic::Ordering::Relaxed);
+    st.last_mic_was_ready.store(was_open, std::sync::atomic::Ordering::Relaxed);
 
     spawn_level_monitor(app.clone(), generation);
     Ok(())
 }
-
-static LAST_START_LATENCY: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
-static LAST_MIC_WAS_READY: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
 /// Pushes level/elapsed to the UI while recording and turns a device disconnect into a clean
 /// failure (mic released) instead of a hung session.
@@ -197,9 +194,9 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
     };
 
     let mut metrics = DictationMetrics {
-        start_latency_ms: *LAST_START_LATENCY.lock().unwrap(),
+        start_latency_ms: st.last_start_latency_ms.load(std::sync::atomic::Ordering::Relaxed),
         first_audio_ms,
-        mic_was_ready: *LAST_MIC_WAS_READY.lock().unwrap(),
+        mic_was_ready: st.last_mic_was_ready.load(std::sync::atomic::Ordering::Relaxed),
         audio_ms: captured.duration_ms(),
         ..Default::default()
     };

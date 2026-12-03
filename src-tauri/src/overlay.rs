@@ -45,7 +45,9 @@ pub fn sync(app: &AppHandle, snap: &SessionSnapshot, generation: u64) {
     let Some(win) = app.get_webview_window(LABEL) else { return };
     match snap.state {
         SessionState::Recording | SessionState::Processing | SessionState::Inserting => {
-            let _ = win.show();
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.show();
+            }
         }
         SessionState::Completed | SessionState::Cancelled | SessionState::Failed => {
             let app = app.clone();

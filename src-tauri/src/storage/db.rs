@@ -64,10 +64,10 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> R<Self> {
+    fn init(mut conn: Connection) -> R<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        migrate(&conn)?;
+        migrate(&mut conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -128,6 +128,27 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn get_history_entry(&self, id: &str) -> R<Option<HistoryEntry>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT id, created_at, raw_transcript, edited_text, duration_ms, language
+                 FROM history WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(HistoryEntry {
+                        id: r.get(0)?,
+                        created_at: r.get(1)?,
+                        raw_transcript: r.get(2)?,
+                        edited_text: r.get(3)?,
+                        duration_ms: r.get::<_, i64>(4)? as u64,
+                        language: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Set (or clear with None) the edited version. The raw transcript is untouched (and a trigger
     /// makes changing it impossible).
     pub fn set_edit(&self, id: &str, edited: Option<&str>) -> R<Option<HistoryEntry>> {
@@ -139,7 +160,7 @@ impl Store {
         if n == 0 {
             return Ok(None);
         }
-        Ok(self.list_history()?.into_iter().find(|e| e.id == id))
+        self.get_history_entry(id)
     }
 
     pub fn delete_history(&self, id: &str) -> R<bool> {
@@ -206,7 +227,7 @@ impl Store {
     }
 }
 
-fn migrate(conn: &Connection) -> R<()> {
+fn migrate(conn: &mut Connection) -> R<()> {
     let current: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if current as usize > MIGRATIONS.len() {
         return Err(StoreError(format!(
@@ -215,7 +236,7 @@ fn migrate(conn: &Connection) -> R<()> {
         )));
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = conn.unchecked_transaction()?;
+        let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", (i + 1) as u32)?;
         tx.commit()?;
@@ -254,7 +275,7 @@ mod tests {
     fn migrates_fresh_db_to_latest_and_is_idempotent() {
         let s = Store::open_in_memory().unwrap();
         assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
-        migrate(&s.conn.lock().unwrap()).unwrap(); // second run is a no-op
+        migrate(&mut s.conn.lock().unwrap()).unwrap(); // second run is a no-op
         assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
     }
 

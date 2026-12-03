@@ -3,7 +3,7 @@
 
 mod cpal_capture;
 
-pub use cpal_capture::CpalCapture;
+pub use cpal_capture::{watch_device_changes, CpalCapture};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -123,7 +123,8 @@ pub const SPEECH_FLOOR_DBFS: f32 = -45.0;
 
 /// Band-limited (Blackman-windowed sinc) resampler. Offline, whole-buffer: dictation clips are
 /// short, so clarity beats streaming complexity. Weights are normalized per output sample so DC
-/// gain stays 1 at the clip edges.
+/// gain stays 1 at the clip edges. Common audio rates precompute a small polyphase table to avoid
+/// millions of trig calls on long recordings.
 pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if from_rate == to_rate || input.is_empty() || from_rate == 0 || to_rate == 0 {
         return input.to_vec();
@@ -134,6 +135,64 @@ pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     let half_width = (16.0 / cutoff).ceil() as i64;
     let out_len = ((input.len() as f64) * ratio).round() as usize;
     let last = input.len() as i64 - 1;
+
+    let g = gcd(from_rate, to_rate);
+    let up = (to_rate / g) as usize;
+    let down = (from_rate / g) as usize;
+    let taps = (2 * half_width) as usize;
+
+    if up <= 512 {
+        let mut raw_phases = Vec::with_capacity(up * taps);
+        let mut norm_phases = Vec::with_capacity(up * taps);
+        for phase in 0..up {
+            let num = (phase as u64) * (down as u64);
+            let frac = (num % up as u64) as f64 / up as f64;
+            let mut wsum = 0.0f64;
+            let start = raw_phases.len();
+            for m in (-half_width + 1)..=half_width {
+                let x = frac - m as f64;
+                let w = sinc(cutoff * x) * blackman(x / half_width as f64);
+                raw_phases.push(w as f32);
+                wsum += w;
+            }
+            let inv = if wsum.abs() > 1e-12 { 1.0 / wsum } else { 0.0 };
+            for &w in &raw_phases[start..] {
+                norm_phases.push((w as f64 * inv) as f32);
+            }
+        }
+
+        let mut out = Vec::with_capacity(out_len);
+        for n in 0..out_len {
+            let phase = n % up;
+            let center = (((n as u64) * (down as u64)) / up as u64) as i64;
+            let first_k = center - half_width + 1;
+            let last_k = center + half_width;
+            let base = phase * taps;
+            if first_k >= 0 && last_k <= last {
+                let slice = &input[first_k as usize..first_k as usize + taps];
+                let weights = &norm_phases[base..base + taps];
+                let mut acc = 0.0f32;
+                for (&s, &w) in slice.iter().zip(weights.iter()) {
+                    acc += s * w;
+                }
+                out.push(acc);
+            } else {
+                let raw = &raw_phases[base..base + taps];
+                let mut acc = 0.0f64;
+                let mut wsum = 0.0f64;
+                for (i, &w) in raw.iter().enumerate() {
+                    let k = first_k + i as i64;
+                    if k >= 0 && k <= last {
+                        let wf = w as f64;
+                        acc += input[k as usize] as f64 * wf;
+                        wsum += wf;
+                    }
+                }
+                out.push(if wsum.abs() > 1e-12 { (acc / wsum) as f32 } else { 0.0 });
+            }
+        }
+        return out;
+    }
 
     let mut out = Vec::with_capacity(out_len);
     for n in 0..out_len {
@@ -153,6 +212,15 @@ pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
         out.push(if wsum.abs() > 1e-12 { (acc / wsum) as f32 } else { 0.0 });
     }
     out
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
 }
 
 fn sinc(x: f64) -> f64 {

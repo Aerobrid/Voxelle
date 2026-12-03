@@ -61,6 +61,13 @@ export async function onShortcutCapture(
   return listen<ShortcutCaptureUpdate>("shortcut_capture", (e) => handler(e.payload));
 }
 
+/** Fired by the core when OS audio devices connect, disconnect, or change default. */
+export async function onAudioDevicesChanged(handler: () => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("audio_devices_changed", () => handler());
+}
+
 export const core = {
   getSessionSnapshot: () => call<SessionSnapshot>("get_session_snapshot"),
   startDictation: () => call<void>("start_dictation"),

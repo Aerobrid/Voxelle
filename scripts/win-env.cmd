@@ -31,6 +31,7 @@ if defined VULKAN_SDK set "PATH=%VULKAN_SDK%\Bin;%PATH%"
 rem Target dir must be short (MAX_PATH) and contain no spaces: the Vulkan shader-generator
 rem sub-build's resource-compiler step fails on paths with spaces (e.g. C:\Users\First Last).
 if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=%USERPROFILE%\.voxelle-target"
+if not "%CARGO_TARGET_DIR: =%"=="%CARGO_TARGET_DIR%" set "CARGO_TARGET_DIR=%PUBLIC%\.voxelle-target"
 if not "%CARGO_TARGET_DIR: =%"=="%CARGO_TARGET_DIR%" set "CARGO_TARGET_DIR=%SystemDrive%\vxt"
 set "CMAKE_GENERATOR=Ninja"
 %*

@@ -38,9 +38,8 @@ Platforms: Windows adapters first (dev machine); Linux/macOS adapters behind the
 marked platform-limited where an OS can't honor a capability.
 
 ## After P0 (do not start until P0 done)
-- P1 AI cleanup (local LLM, no tools, raw transcript preserved) → P2 translation → P3 vocabulary coach
-  → P4 voice assistant **+ policy engine + red-team harness (security.md §7)** → P5 MCP → P6
-  notes/search → P7 audio import → P8 meetings → P9 performance.
+- P1 AI cleanup (local LLM, no tools, raw transcript preserved) → P2 voice translation → P3 vocabulary coach
+  → P4 voice assistant **+ policy engine + red-team harness (security.md §7)** → P5 MCP → P6 performance & hardening.
 
 ## Cross-cutting, maintained every session
 - Update `feature-status.md` + `progress.md` each slice. Tests for every privacy-sensitive path.

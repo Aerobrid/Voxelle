@@ -97,6 +97,5 @@ active session at a time (new start requests while non-idle are refused, not que
 ## What P0 builds vs. defers
 - **P0 builds:** the full loop — hotkey → record → whisper → insert — offline, plus model manager
   (local ASR), settings, history, privacy dashboard essentials, and the state machine + adapters.
-- **Deferred:** AI cleanup (P1), translation (P2), vocabulary coach (P3), assistant + policy engine +
-  MCP (P4/P5), notes/search (P6), audio import (P7), meetings (P8), perf (P9). These sections appear
-  in the UI as **planned** until their priority lands.
+- **Deferred:** AI cleanup (P1), voice translation (P2), vocabulary coach (P3), assistant + policy engine (P4),
+  MCP server (P5), performance/hardening (P6). Planned sections appear in the UI as **planned** until their priority lands.

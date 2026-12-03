@@ -120,9 +120,9 @@ export function cpuAdvice(o: {
       ? `about ${o.measuredCpuRtf.toFixed(1)}× as long as you spoke`
       : "several times as long as you spoke";
   const fix = !o.gpuCompiled
-    ? "This build can't use the GPU, so choose Whisper Small or Base for quick results."
+    ? "This build is CPU-only — switch to Small or Base for faster results."
     : !o.preferGpu
-      ? "Turn on Use the GPU in Settings, or choose Whisper Small or Base for quick results on the CPU."
-      : "The GPU couldn't be used, so choose Whisper Small or Base for quick results.";
-  return `${o.modelName} is running on the CPU, where transcribing takes ${cost}. ${fix}`;
+      ? "Enable Use GPU in Settings, or switch to Small or Base."
+      : "GPU acceleration could not be initialized — switch to Small or Base for faster CPU speed.";
+  return `${o.modelName} is running on CPU (${cost}). ${fix}`;
 }

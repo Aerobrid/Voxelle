@@ -33,6 +33,8 @@ pub struct AppState {
     pub session_active: AtomicBool,
     /// Live hotkey bindings (set once the hook is installed); settings updates swap them.
     pub hotkeys: Mutex<Option<crate::hotkeys::SharedBindings>>,
+    pub last_start_latency_ms: AtomicU64,
+    pub last_mic_was_ready: AtomicBool,
 }
 
 impl AppState {
@@ -86,6 +88,8 @@ impl AppState {
             id_counter: AtomicU64::new(1),
             session_active: AtomicBool::new(false),
             hotkeys: Mutex::new(None),
+            last_start_latency_ms: AtomicU64::new(0),
+            last_mic_was_ready: AtomicBool::new(false),
         }
     }
 

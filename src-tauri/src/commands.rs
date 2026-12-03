@@ -221,10 +221,8 @@ pub fn set_history_edit(
 ) -> Result<HistoryEntry, String> {
     let raw = state
         .store
-        .list_history()
+        .get_history_entry(&id)
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|e| e.id == id)
         .ok_or_else(|| format!("no such entry: {id}"))?
         .raw_transcript;
     let edited = edited_text.filter(|t| !t.trim().is_empty() && *t != raw);

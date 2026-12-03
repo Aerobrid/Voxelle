@@ -446,22 +446,27 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
         None | Some("") => true,
         Some(x) => parse_binding(x).is_ok_and(|b| check_allowed(&b, role).is_ok()),
     };
-    let mut changed = Vec::new();
-    let mut optional = [
-        (Role::Toggle, &mut s.toggle_hotkey, defaults.toggle_hotkey.clone(), false),
-        (Role::PushToTalk, &mut s.push_to_talk_hotkey, defaults.push_to_talk_hotkey.clone(), false),
-        (Role::Cancel, &mut s.cancel_hotkey, defaults.cancel_hotkey.clone(), false),
-    ];
-    for (role, slot, default, reset) in optional.iter_mut() {
-        if !ok(slot, *role) {
-            changed.push(format!("{}: {} → {}", role.label(), slot.as_deref().unwrap_or(""), default.as_deref().unwrap_or("off")));
-            **slot = default.clone();
-            *reset = true;
-        }
+    let old_toggle = s.toggle_hotkey.clone();
+    let old_ptt = s.push_to_talk_hotkey.clone();
+    let old_cancel = s.cancel_hotkey.clone();
+    let mut toggle_reset = false;
+    let mut ptt_reset = false;
+    let mut cancel_reset = false;
+
+    if !ok(&s.toggle_hotkey, Role::Toggle) {
+        s.toggle_hotkey = defaults.toggle_hotkey.clone();
+        toggle_reset = true;
     }
-    // A default can collide with a shortcut the user kept: turn the reset ones off instead, and as
-    // a last resort every optional shortcut (the hands-free one always stays usable).
-    let (toggle_reset, ptt_reset, cancel_reset) = (optional[0].3, optional[1].3, optional[2].3);
+    if !ok(&s.push_to_talk_hotkey, Role::PushToTalk) {
+        s.push_to_talk_hotkey = defaults.push_to_talk_hotkey.clone();
+        ptt_reset = true;
+    }
+    if !ok(&s.cancel_hotkey, Role::Cancel) {
+        s.cancel_hotkey = defaults.cancel_hotkey.clone();
+        cancel_reset = true;
+    }
+
+    // A default can collide with a shortcut the user kept: turn the reset ones off instead.
     let collides = |s: &crate::storage::Settings| Bindings::from_settings(s).is_err();
     if collides(s) {
         if toggle_reset {
@@ -483,6 +488,22 @@ pub fn repair(s: &mut crate::storage::Settings) -> Vec<String> {
         let cancel = parsed(&s.cancel_hotkey);
         if (cancel == toggle || cancel == parsed(&s.push_to_talk_hotkey)) && cancel.is_some() {
             s.cancel_hotkey = None;
+        }
+    }
+
+    let mut changed = Vec::new();
+    for (role, old, now) in [
+        (Role::Toggle, &old_toggle, &s.toggle_hotkey),
+        (Role::PushToTalk, &old_ptt, &s.push_to_talk_hotkey),
+        (Role::Cancel, &old_cancel, &s.cancel_hotkey),
+    ] {
+        if old != now {
+            changed.push(format!(
+                "{}: {} → {}",
+                role.label(),
+                old.as_deref().unwrap_or("off"),
+                now.as_deref().unwrap_or("off")
+            ));
         }
     }
     changed
@@ -1185,13 +1206,23 @@ mod tests {
     #[test]
     fn repair_turns_off_a_reset_shortcut_that_would_collide() {
         let mut s = crate::storage::Settings::default();
-        s.toggle_hotkey = Some("Escape".into()); // refused for hands-free; user-kept below
-        s.push_to_talk_hotkey = Some("Ctrl+Shift+Space".into()); // the hands-free default
+        s.toggle_hotkey = Some("Escape".into()); // refused for hands-free; default collides with kept PTT below
+        s.push_to_talk_hotkey = Some("Ctrl+Shift+Space".into());
         let changed = repair(&mut s);
         assert_eq!(changed.len(), 1);
+        assert!(changed[0].ends_with("off"), "{changed:?}");
         assert!(Bindings::from_settings(&s).is_ok());
-        assert_eq!(s.toggle_hotkey.as_deref(), Some("Ctrl+Shift+Space"));
-        assert_eq!(s.push_to_talk_hotkey, None, "only the colliding shortcut is turned off");
+        assert_eq!(s.toggle_hotkey, None, "reset shortcut turned off when its default collides");
+        assert_eq!(s.push_to_talk_hotkey.as_deref(), Some("Ctrl+Shift+Space"));
         assert_eq!(s.cancel_hotkey.as_deref(), Some("Escape"));
+
+        let mut s2 = crate::storage::Settings::default();
+        s2.toggle_hotkey = Some("RightCtrl".into()); // valid user-kept hands-free
+        s2.push_to_talk_hotkey = Some("A".into()); // invalid PTT; default RightCtrl collides
+        let changed2 = repair(&mut s2);
+        assert_eq!(changed2.len(), 1);
+        assert!(Bindings::from_settings(&s2).is_ok());
+        assert_eq!(s2.toggle_hotkey.as_deref(), Some("RightCtrl"));
+        assert_eq!(s2.push_to_talk_hotkey, None);
     }
 }

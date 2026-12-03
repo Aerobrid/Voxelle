@@ -63,7 +63,7 @@ export type DataLocality = "local" | "network";
 export interface ModelInfo {
   id: string;
   name: string;
-  purpose: "speech" | "cleanup" | "vocabulary" | "embeddings" | "translation" | "diarization";
+  purpose: "speech" | "cleanup" | "vocabulary" | "translation";
   locality: DataLocality;
   sizeBytes: number;
   memoryMb: number;

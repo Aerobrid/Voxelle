@@ -87,7 +87,7 @@ WER is identical across models (the same 3 normalization misses: "nine"→"9", "
 ## Later priorities (visible as "planned" in UI until their session)
 | Priority | Status |
 |---|---|
-| P1 AI cleanup · P2 translation · P3 vocabulary · P4 assistant · P5 MCP · P6 notes/search · P7 audio import · P8 meetings · P9 perf | planned |
+| P1 AI cleanup · P2 translation · P3 vocabulary · P4 assistant · P5 MCP · P6 performance/hardening | planned |
 
 ## Project foundation
 | Item | Status | Evidence |

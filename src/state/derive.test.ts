@@ -100,14 +100,14 @@ describe("cpuAdvice", () => {
   it("explains a heavy model on the CPU with the measured cost and a fix", () => {
     const a = cpuAdvice(base)!;
     expect(a).toContain("about 8.2× as long");
-    expect(a).toContain("Turn on Use the GPU");
+    expect(a).toContain("Enable Use GPU");
   });
   it("stays quiet on the GPU or with a small model", () => {
     expect(cpuAdvice({ ...base, gpuActive: true })).toBeNull();
     expect(cpuAdvice({ ...base, memoryMb: 500 })).toBeNull();
   });
   it("does not suggest the GPU switch when it is already on or unavailable", () => {
-    expect(cpuAdvice({ ...base, preferGpu: true })).toContain("couldn't be used");
-    expect(cpuAdvice({ ...base, gpuCompiled: false })).toContain("can't use the GPU");
+    expect(cpuAdvice({ ...base, preferGpu: true })).toContain("could not be initialized");
+    expect(cpuAdvice({ ...base, gpuCompiled: false })).toContain("CPU-only");
   });
 });

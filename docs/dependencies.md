@@ -31,6 +31,7 @@ Status legend: **planned** = intended, not yet added to a manifest · **added** 
 | whisper-rs | 0.16.0 | Rust bindings to whisper.cpp (local ASR) | Unlicense | added, verified 2026-10-14 |
 | whisper-rs-sys (bundles whisper.cpp + ggml) | 0.15.0 | Builds/links whisper.cpp | Unlicense; whisper.cpp/ggml MIT | added, verified (whisper.cpp `LICENSE` = MIT) |
 | sha2 | 0.11.1 | SHA-256 model integrity verification | MIT OR Apache-2.0 | added, verified |
+| windows / windows-core (Windows only) | 0.62.2 | Core Audio `IMMNotificationClient` device hotplug notifications (already transitive via `cpal`) | MIT OR Apache-2.0 | added, already in `Cargo.lock` via `cpal` |
 | windows-sys (Windows only) | 0.61.2 | SendInput, clipboard, LL keyboard hook, token elevation | MIT OR Apache-2.0 | added, verified; already in tree via Tauri (no new code compiled) |
 | hound (dev-dependency) | 3.5.1 | Read WAV corpus in the ASR benchmark tool only | Apache-2.0 | added (dev only, not shipped) |
 | rusqlite (feature `bundled`, builds libsqlite3-sys) | 0.40.2 | SQLite storage: settings, history, model facts; migrations; parameterized queries | MIT (rusqlite, libsqlite3-sys); SQLite itself public domain | added, verified 2026-10-14 |

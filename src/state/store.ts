@@ -6,12 +6,11 @@ export type SectionId =
   | "dashboard"
   | "history"
   | "stats"
+  | "translation"
   | "vocabulary"
   | "assistant"
-  | "notes"
-  | "audio-import"
   | "models"
-  | "settings"
+  | "settings";
 
 export interface NavItem {
   id: SectionId;
@@ -26,10 +25,9 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "stats", label: "Stats", planned: false },
   { id: "models", label: "Models", planned: false },
   { id: "settings", label: "Settings", planned: false },
-  { id: "vocabulary", label: "Vocabulary Coach", planned: true },
-  { id: "assistant", label: "AI Assistant", planned: true },
-  { id: "notes", label: "Notes", planned: true },
-  { id: "audio-import", label: "Audio Import", planned: true },
+  { id: "translation", label: "Translation", planned: true },
+  { id: "vocabulary", label: "Word Coach", planned: true },
+  { id: "assistant", label: "Assistant & MCP", planned: true },
 ];
 
 const IDLE: SessionSnapshot = { state: "idle", level: 0, message: null, elapsedMs: 0, micReady: false, generation: 0 };

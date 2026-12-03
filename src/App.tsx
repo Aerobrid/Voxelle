@@ -12,10 +12,9 @@ import { Toasts } from "./components/Toasts";
 import { Planned } from "./sections/Planned";
 
 const PLANNED_NOTES: Record<string, string> = {
-  vocabulary: "A local coach for your speech and vocabulary.",
-  assistant: "A local voice assistant with a deny-by-default policy engine.",
-  notes: "Local notes with search.",
-  "audio-import": "Transcribe audio files on this computer.",
+  translation: "Translate spoken dictation locally into another language.",
+  vocabulary: "Word suggestions from your transcripts, local word lists, and local LLM.",
+  assistant: "Local LLM cleanup, voice assistant, and MCP server.",
 };
 
 export default function App() {
@@ -47,10 +46,9 @@ export default function App() {
         {section === "stats" && <Stats />}
         {section === "models" && <ModelManager />}
         {section === "settings" && <Settings />}
-        {section === "vocabulary" && <Planned title="Vocabulary Coach" note={PLANNED_NOTES.vocabulary} />}
-        {section === "assistant" && <Planned title="AI Assistant" note={PLANNED_NOTES.assistant} />}
-        {section === "notes" && <Planned title="Notes" note={PLANNED_NOTES.notes} />}
-        {section === "audio-import" && <Planned title="Audio Import" note={PLANNED_NOTES["audio-import"]} />}
+        {section === "translation" && <Planned title="Translation" note={PLANNED_NOTES.translation} />}
+        {section === "vocabulary" && <Planned title="Word Coach" note={PLANNED_NOTES.vocabulary} />}
+        {section === "assistant" && <Planned title="Assistant & MCP" note={PLANNED_NOTES.assistant} />}
       </main>
       <Toasts />
     </div>

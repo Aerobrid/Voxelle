@@ -57,11 +57,10 @@ A light theme is **planned** (invert neutrals, keep accents); not built in P0.
 - Elevation: flat with hairline borders + soft shadows on raised surfaces; no skeuomorphism.
 
 ## Layout shell
-Left nav rail (icon + label) → sections from principles.md: Dashboard, History, Vocabulary Coach,
-AI Assistant, Notes, Audio Import, Model Manager, Settings, Privacy. A persistent status strip shows
-current state (idle/recording/processing), the active hotkey, selected mic, and the Local/Network
-chip. P0 ships Dashboard + History + Model Manager + Settings + Privacy as the minimum; the rest are
-visible but labeled **planned** until their priority lands (never faked — principles.md #8).
+Left nav rail (icon + label) → live sections: Home, History, Stats, Models, Settings; planned
+sections under "Coming soon": Translation, Word Coach, Assistant & MCP. P0 ships the core dictation
+sections as the minimum; planned sections stay clearly labeled **planned** until their priority
+lands (never faked — principles.md #8).
 
 ## Icon derivation (from the master SVG)
 App icon, tray icon, installer, favicon all derive from `voxelle-logo-master.svg`. The color version

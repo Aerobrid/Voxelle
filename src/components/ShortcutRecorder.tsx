@@ -238,8 +238,8 @@ export function ShortcutRecorder({
                 {phase.live ? <KeyChips shortcut={phase.live} size="lg" /> : <span className="capture__prompt">Press your shortcut</span>}
               </div>
               <p className="modal__hint">
-                Hold the keys together, then let go. Two modifiers like <KeyChips shortcut="Ctrl+Win" /> work well.
-                {role !== "cancel" && " Press Esc to keep the current one."}
+                Press keys together, then release (e.g. <KeyChips shortcut="Ctrl+Win" />).
+                {role !== "cancel" && " Esc to cancel."}
               </p>
               <div className="modal__actions">
                 <button className="btn btn--ghost" onClick={close}>
@@ -279,7 +279,7 @@ export function ShortcutRecorder({
               <div className="capture">
                 <span className="capture__prompt">Stopped listening</span>
               </div>
-              <p className="modal__hint">No keys were pressed for a while, so your shortcut is unchanged.</p>
+              <p className="modal__hint">Timed out. Shortcut unchanged.</p>
               <div className="modal__actions">
                 <button className="btn btn--ghost" onClick={close}>
                   Close

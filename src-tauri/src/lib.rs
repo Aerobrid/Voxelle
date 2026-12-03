@@ -14,7 +14,7 @@ pub mod session;
 pub mod storage;
 pub mod tray;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use app_state::AppState;
 
@@ -57,6 +57,10 @@ pub fn run() {
             select_default_model(&state);
             state.apply_retention();
             dictation::preload_selected_model(app.handle());
+            let notify_app = app.handle().clone();
+            audio::watch_device_changes(move || {
+                let _ = notify_app.emit("audio_devices_changed", ());
+            });
             let bindings = hotkeys::Bindings::from_settings(&state.settings.lock().unwrap())
                 .unwrap_or_default();
             if let Err(e) = tray::create(app.handle()) {

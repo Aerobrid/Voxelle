@@ -4496,6 +4496,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "thiserror 1.0.69",
  "whisper-rs",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

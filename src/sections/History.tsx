@@ -26,7 +26,7 @@ export function History() {
       <div className="page__head row-between" style={{ alignItems: "flex-end" }}>
         <div>
           <h1>History</h1>
-          <p className="sub">Kept only on this device. Your corrections are saved next to the original transcript.</p>
+          <p className="sub">Stored locally on this device.</p>
         </div>
         {q.status === "ok" && q.data.length > 0 && (
           <div className="actions">
@@ -63,19 +63,19 @@ export function History() {
       <Gate q={q}>
         {(entries) => {
           if (entries.length === 0) {
-            return <div className="empty">Nothing here yet. Your dictations will appear here.</div>;
+            return <div className="empty">No dictations yet.</div>;
           }
           const shown = entries.filter((e) => matchesQuery(e, query));
           return (
             <>
               <input
                 className="input search"
-                placeholder="Search your dictations"
+                placeholder="Search history"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 aria-label="Search history"
               />
-              {shown.length === 0 && <p className="faint" style={{ marginTop: 18 }}>No dictation matches “{query}”.</p>}
+              {shown.length === 0 && <p className="faint" style={{ marginTop: 18 }}>No matches for “{query}”.</p>}
               {groupByDay(shown).map((g) => (
                 <div key={g.label}>
                   <div className="day">{g.label}</div>

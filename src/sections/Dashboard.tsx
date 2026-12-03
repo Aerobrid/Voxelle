@@ -10,8 +10,8 @@ import { KeyChips } from "../components/ShortcutRecorder";
 import { IconCopy } from "../components/Icons";
 
 const OUTCOME_TEXT: Record<string, string> = {
-  inserted: "Inserted at the cursor",
-  "copied-only": "Copied — paste with Ctrl+V",
+  inserted: "Inserted",
+  "copied-only": "Copied — press Ctrl+V",
   failed: "Not inserted",
 };
 
@@ -22,13 +22,13 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
   const edited = text !== result.transcript;
   const copy = () =>
     core.copyText(text).then(
-      () => toast("Copied to the clipboard."),
+      () => toast("Copied"),
       (e) => toast(errorText(e), "error"),
     );
   const saveEdit = () => {
     if (!result.historyId) return;
     core.setHistoryEdit(result.historyId, text).then(
-      () => toast("Correction saved. The original is kept too."),
+      () => toast("Saved"),
       (e) => toast(errorText(e), "error"),
     );
   };
@@ -55,10 +55,10 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
         <div className="actions">
           <button className="btn" onClick={copy}>
             <IconCopy />
-            {edited ? "Copy corrected text" : "Copy"}
+            {edited ? "Copy edited" : "Copy"}
           </button>
           <button className="btn btn--ghost" onClick={saveEdit} disabled={!edited || !result.historyId}>
-            Save correction
+            Save
           </button>
           {edited && (
             <button className="btn btn--ghost" onClick={() => setText(result.transcript)}>
@@ -78,13 +78,13 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
 function heroTitle(state: string, micReady: boolean): string {
   switch (state) {
     case "recording":
-      return micReady ? "Listening…" : "Starting your microphone…";
+      return micReady ? "Listening…" : "Starting mic…";
     case "processing":
       return "Transcribing…";
     case "inserting":
       return "Inserting…";
     default:
-      return "Ready when you are";
+      return "Ready";
   }
 }
 
@@ -130,7 +130,7 @@ export function Dashboard() {
       )}
       {!coreConnected && (
         <div className="notice">
-          Browser preview — the desktop core isn't connected, so dictation and live data are unavailable.
+          Preview mode — desktop core disconnected.
         </div>
       )}
 
@@ -139,7 +139,7 @@ export function Dashboard() {
           snapshot={snapshot}
           disabled={!coreConnected || !(canStart(s) || canStop(s))}
           onClick={orbClick}
-          label={canStop(s) ? "Stop and transcribe" : "Start dictation in this window"}
+          label={canStop(s) ? "Stop and transcribe" : "Start dictation"}
         />
         <div className="hero__title">{heroTitle(s, snapshot.micReady)}</div>
         {s === "recording" ? (
@@ -153,25 +153,19 @@ export function Dashboard() {
           <p className="hero__hint">
             {settings.pushToTalkHotkey && (
               <>
-                Hold <KeyChips shortcut={settings.pushToTalkHotkey} /> in any app
+                Hold <KeyChips shortcut={settings.pushToTalkHotkey} />
                 {settings.toggleHotkey && <span className="faint">·</span>}
               </>
             )}
             {settings.toggleHotkey ? (
-              <>press <KeyChips shortcut={settings.toggleHotkey} /> for hands-free</>
+              <>Press <KeyChips shortcut={settings.toggleHotkey} /></>
             ) : !settings.pushToTalkHotkey ? (
-              <>Click the orb to dictate, or configure a shortcut in Settings</>
+              <>Click the orb or set a shortcut in Settings</>
             ) : null}
           </p>
         ) : null}
         {snapshot.message && <p className="hero__msg muted">{snapshot.message}</p>}
         {error && <p className="hero__msg error">{error}</p>}
-        {!error && !snapshot.message && s !== "recording" && (
-          <p className="hero__msg faint">
-            Clicking the orb dictates into Voxelle itself, so the result is copied. To type into another
-            app, use a shortcut there.
-          </p>
-        )}
       </div>
 
       <div className="stats">
@@ -181,11 +175,11 @@ export function Dashboard() {
         </div>
         <div className="stat">
           <div className="stat__value">{stats ? stats.dictations : "—"}</div>
-          <div className="stat__label">Dictations today</div>
+          <div className="stat__label">Dictations</div>
         </div>
         <div className="stat">
           <div className="stat__value">{pace ?? "—"}</div>
-          <div className="stat__label">Words per minute today</div>
+          <div className="stat__label">WPM</div>
         </div>
       </div>
 

@@ -33,8 +33,7 @@ function LastDetails({ r }: { r: DictationResult }) {
       </dl>
       {slowMic && (
         <p className="faint small" style={{ margin: "14px 0 0" }}>
-          Audio began {fmtMs(m.firstAudioMs!)} after you started. Some microphones, Bluetooth headsets
-          especially, take that long to wake up. <em>Keep microphone ready</em> in Settings removes the wait.
+          Mic took {fmtMs(m.firstAudioMs!)} to wake up. Enable <em>Keep mic ready</em> in Settings to avoid clipped starts.
         </p>
       )}
     </div>
@@ -53,7 +52,7 @@ export function Stats() {
     <div className="page">
       <div className="page__head">
         <h1>Stats</h1>
-        <p className="sub">Measured on this computer. Dictation timings cover the time since Voxelle started.</p>
+        <p className="sub">Session timings and measured model speeds.</p>
       </div>
 
       <div className="stats">
@@ -79,7 +78,7 @@ export function Stats() {
           <LastDetails r={last} />
         </section>
       ) : (
-        <div className="empty" style={{ marginTop: 24 }}>Dictate once and its timings appear here.</div>
+        <div className="empty" style={{ marginTop: 24 }}>No session timings yet.</div>
       )}
 
       {results.length > 1 && (
