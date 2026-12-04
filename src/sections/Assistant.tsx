@@ -14,8 +14,6 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
   const snapshot = useAppStore((st) => st.snapshot);
 
   const [prompt, setPrompt] = useState("");
-  const [contextText, setContextText] = useState("");
-  const [showContext, setShowContext] = useState(false);
   const [reply, setReply] = useState<AssistantReply | null>(null);
   const [busy, setBusy] = useState(false);
   const [newFolder, setNewFolder] = useState("");
@@ -32,7 +30,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
     if (!text.trim() || busy) return;
     setBusy(true);
     core
-      .runAssistant(text, contextText.trim() ? contextText : null, approval ?? null)
+      .runAssistant(text, null, approval ?? null)
       .then(
         (res) => {
           setBusy(false);
@@ -63,7 +61,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
       disposed = true;
       unsub?.();
     };
-  }, [contextText]);
+  }, []);
 
   const save = (patch: Partial<Settings>) =>
     core.updateSettings(patch).then(setS, (e) => toast(errorText(e), "error"));
@@ -104,11 +102,17 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
   const addFolder = () => {
     const trimmed = newFolder.trim();
     if (!trimmed) return;
-    if (s.approvedFolders.includes(trimmed)) {
-      setNewFolder("");
-      return;
-    }
-    addPaths([trimmed])?.then(() => setNewFolder(""));
+    core.validateApprovedPath(trimmed).then(
+      (normalized) => {
+        if (s.approvedFolders.includes(normalized)) {
+          setNewFolder("");
+          toast("Path already approved");
+          return;
+        }
+        addPaths([normalized])?.then(() => setNewFolder(""));
+      },
+      (e) => toast(errorText(e), "error"),
+    );
   };
 
   const browseApproved = (folders: boolean) => {
@@ -214,17 +218,6 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
             onChange={(e) => setPrompt(e.target.value)}
             aria-label="Assistant prompt"
           />
-          {showContext && (
-            <textarea
-              className="transcript-edit"
-              rows={2}
-              style={{ marginTop: 8 }}
-              placeholder="Optional selected text or snippet (treated as untrusted data)…"
-              value={contextText}
-              onChange={(e) => setContextText(e.target.value)}
-              aria-label="Optional context"
-            />
-          )}
           <div className="actions">
             <button
               className="btn btn--primary btn--sm"
@@ -232,12 +225,6 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
               onClick={() => runPrompt(prompt, null)}
             >
               {busy ? "Thinking…" : "Ask"}
-            </button>
-            <button
-              className="btn btn--ghost btn--sm"
-              onClick={() => setShowContext((v) => !v)}
-            >
-              {showContext ? "Hide context" : "Add context"}
             </button>
             {busy && (
               <button className="btn btn--ghost btn--sm" onClick={() => core.cancelLlm()}>
@@ -371,9 +358,11 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
                       type="button"
                       className="btn btn--ghost btn--sm"
                       aria-label={`Remove ${folder}`}
+                      title={`Remove ${folder}`}
                       onClick={() => removeFolder(folder)}
                     >
                       <IconTrash />
+                      Remove
                     </button>
                   </div>
                 </div>

@@ -69,6 +69,7 @@ windows-sys = { version = "0.61", features = [
 strip = true
 lto = true
 opt-level = "s"
+codegen-units = 1
 
 [dev-dependencies]
 hound = "3.5"

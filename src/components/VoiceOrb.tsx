@@ -1,6 +1,6 @@
 // The Home screen's focal control: a round button whose waveform bars follow the real microphone
 // level while recording (no decorative fake motion), ringed by the brand gradient.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import type { SessionSnapshot } from "../ipc/types";
 
 const BARS = 5;
@@ -12,11 +12,13 @@ export function VoiceOrb({
   disabled,
   onClick,
   label,
+  buttonRef,
 }: {
   snapshot: SessionSnapshot;
   disabled: boolean;
   onClick: () => void;
   label: string;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
   const recording = snapshot.state === "recording";
   const levelRef = useRef(0);
@@ -48,7 +50,15 @@ export function VoiceOrb({
         : "";
 
   return (
-    <button className={`orb${mod}`} disabled={disabled} onClick={onClick} aria-label={label} title={label}>
+    <button
+      ref={buttonRef}
+      type="button"
+      className={`orb${mod}`}
+      disabled={disabled}
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+    >
       <span className="orb__bars" aria-hidden>
         {bars.slice(0, BARS).map((h, i) => (
           <span key={i} className="orb__bar" style={{ transform: `scaleY(${h})` }} />

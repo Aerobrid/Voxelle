@@ -202,8 +202,8 @@ impl Store {
     pub fn clear_history(&self) -> R<usize> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute("DELETE FROM history", [])?;
-        // Reclaim pages so deleted text does not linger in the file.
-        conn.execute_batch("VACUUM")?;
+        // Reclaim pages and WAL space so deleted text does not linger on disk.
+        conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(n)
     }
 
@@ -427,10 +427,34 @@ impl Store {
     }
 
     pub fn delete_vocab_profile(&self) -> R<usize> {
+        let now = chrono::Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
         let n = conn.execute("DELETE FROM vocab_words", [])?;
-        conn.execute_batch("VACUUM")?;
+        conn.execute(
+            "INSERT INTO kv_meta (key, value) VALUES ('vocab_reset_at', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![now],
+        )?;
+        conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(n)
+    }
+
+    /// History entries eligible for Word Coach analysis (excludes transcripts prior to the last
+    /// profile reset, without touching the user's History).
+    pub fn list_history_for_vocab(&self) -> R<Vec<HistoryEntry>> {
+        let reset_at = self.get_meta("vocab_reset_at")?;
+        let entries = self.list_history()?;
+        let Some(cutoff) = reset_at else {
+            return Ok(entries);
+        };
+        let cutoff_dt = chrono::DateTime::parse_from_rfc3339(&cutoff).ok();
+        Ok(entries
+            .into_iter()
+            .filter(|e| match (chrono::DateTime::parse_from_rfc3339(&e.created_at).ok(), cutoff_dt) {
+                (Some(ts), Some(cut)) => ts > cut,
+                _ => e.created_at > cutoff,
+            })
+            .collect())
     }
 
     // ---- P4/P5 policy audit log & metadata ----

@@ -202,7 +202,7 @@ fn render_args_for_ui(tool_name: &str, args: &serde_json::Value) -> String {
 }
 
 /// Sensitive filenames / directories tools may NEVER touch even inside an approved root.
-fn is_forbidden_path(canon: &Path, forbidden_roots: &[PathBuf]) -> bool {
+pub fn is_forbidden_path(canon: &Path, forbidden_roots: &[PathBuf]) -> bool {
     let s = canon.to_string_lossy().to_ascii_lowercase();
     let forbidden_segments = [
         ".ssh",
@@ -256,6 +256,32 @@ pub fn resolve_approved_path(
         return Err("path is outside user-approved folders or files".into());
     }
     Ok(canon)
+}
+
+/// Validate a user-entered folder or file path before adding it to `approved_folders`.
+/// Rejects nonexistent paths and sensitive/app-internal paths, and returns a clean path string.
+pub fn validate_approved_entry(raw: &str, forbidden_roots: &[PathBuf]) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a folder or file path.".into());
+    }
+    let canon = std::fs::canonicalize(trimmed)
+        .map_err(|_| format!("Path does not exist or cannot be accessed: {trimmed}"))?;
+    if !canon.is_dir() && !canon.is_file() {
+        return Err("Path must be an existing folder or regular file.".into());
+    }
+    if is_forbidden_path(&canon, forbidden_roots) {
+        return Err("Sensitive or app-internal paths cannot be approved.".into());
+    }
+    let display = canon.to_string_lossy();
+    let cleaned = if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(local) = display.strip_prefix(r"\\?\") {
+        local.to_string()
+    } else {
+        display.into_owned()
+    };
+    Ok(cleaned)
 }
 
 pub fn cap_output(mut s: String) -> String {
@@ -356,6 +382,14 @@ mod tests {
         let file_roots = vec![linked_file.display().to_string()];
         assert!(resolve_approved_path(&linked_file.display().to_string(), &file_roots, &[]).is_ok());
         assert!(resolve_approved_path(&sibling_file.display().to_string(), &file_roots, &[]).is_err());
+
+        // Validation rejects nonexistent paths ("cc") and sensitive files, accepts valid ones.
+        assert!(validate_approved_entry("cc", &[]).is_err());
+        assert!(validate_approved_entry(&secret_file.display().to_string(), &[]).is_err());
+        assert!(validate_approved_entry(&db_file.display().to_string(), &[]).is_err());
+        assert!(validate_approved_entry(&approved.display().to_string(), &[approved.clone()]).is_err());
+        assert!(validate_approved_entry(&good_file.display().to_string(), &[]).is_ok());
+        assert!(validate_approved_entry(&approved.display().to_string(), &[]).is_ok());
 
         let _ = std::fs::remove_dir_all(base);
     }

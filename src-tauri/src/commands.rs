@@ -538,7 +538,7 @@ pub async fn translate_text(
 
 #[tauri::command]
 pub fn vocab_report(state: State<AppState>) -> Result<crate::vocab::SpeechCoachReport, String> {
-    let entries = state.store.list_history().map_err(|e| e.to_string())?;
+    let entries = state.store.list_history_for_vocab().map_err(|e| e.to_string())?;
     Ok(crate::vocab::analyze_history(&entries))
 }
 
@@ -555,15 +555,15 @@ pub async fn vocab_discover(app: AppHandle) -> Result<Vec<crate::storage::db::Vo
     blocking(move || {
         use tauri::Manager;
         let state = app.state::<AppState>();
-        let (paused, register, llm_cfg, dict_dir) = {
+        let (paused, register, llm_cfg) = {
             let s = state.settings.lock().unwrap();
             (
                 s.vocab_paused,
                 s.vocab_register.clone(),
                 crate::llm::LlmConfig::from_settings(&s),
-                state.model_dir().join("dictionaries"),
             )
         };
+        let dict_dir = state.model_dir().join("dictionaries");
         if paused {
             return Err("Word Coach analysis is paused.".into());
         }
@@ -734,6 +734,12 @@ fn open_windows_picker(owner_raw: Option<isize>, folders: bool) -> Result<Vec<St
     }
 }
 
+/// Validate a folder or file path before adding it to `approved_folders`.
+#[tauri::command]
+pub fn validate_approved_path(state: State<AppState>, path: String) -> Result<String, String> {
+    crate::policy::validate_approved_entry(&path, &state.forbidden_roots)
+}
+
 /// Open the native file manager dialog to pick one or more folders or files for Assistant access.
 #[tauri::command]
 pub async fn pick_approved_paths(app: AppHandle, folders: bool) -> Result<Vec<String>, String> {
@@ -744,13 +750,26 @@ pub async fn pick_approved_paths(app: AppHandle, folders: bool) -> Result<Vec<St
             .get_webview_window("main")
             .and_then(|w| w.hwnd().ok())
             .map(|h| h.0 as isize);
-        blocking(move || {
+        let forbidden = app.state::<AppState>().forbidden_roots.clone();
+        let picked = blocking(move || {
             // Run on a dedicated STA thread so IFileOpenDialog always gets apartment-threaded COM.
             std::thread::spawn(move || open_windows_picker(owner_raw, folders))
                 .join()
                 .map_err(|_| "File picker thread panicked".to_string())?
         })
-        .await
+        .await?;
+        let mut valid = Vec::with_capacity(picked.len());
+        let mut skipped = 0usize;
+        for p in picked {
+            match crate::policy::validate_approved_entry(&p, &forbidden) {
+                Ok(clean) => valid.push(clean),
+                Err(_) => skipped += 1,
+            }
+        }
+        if valid.is_empty() && skipped > 0 {
+            return Err("Selected path(s) are sensitive or app-internal and cannot be approved.".into());
+        }
+        Ok(valid)
     }
     #[cfg(not(windows))]
     {

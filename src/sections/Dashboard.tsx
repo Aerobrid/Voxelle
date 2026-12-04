@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { core, onCleanupResult } from "../ipc/bridge";
 import { canCancel, canStart, canStop } from "../ipc/transitions";
 import type { DictationResult } from "../ipc/types";
@@ -143,6 +143,7 @@ export function Dashboard() {
   const [modelsQ] = useCore(() => core.listModels(), []);
   const [historyQ] = useCore(() => core.getHistory(), [lastResult]);
   const [error, setError] = useState<string | null>(null);
+  const orbRef = useRef<HTMLButtonElement>(null);
 
   const run = (p: Promise<unknown>) => {
     setError(null);
@@ -164,6 +165,36 @@ export function Dashboard() {
     else if (canStart(s)) run(core.startDictation());
   };
 
+  // In-app Enter (start/stop) and Esc (cancel) when Home is active and not typing in an input.
+  useEffect(() => {
+    if (!coreConnected) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat) return;
+      if (e.key === "Escape" && canCancel(s)) {
+        e.preventDefault();
+        run(core.cancelDictation());
+        return;
+      }
+      if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const active = document.activeElement;
+        const tag = active?.tagName;
+        if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT" || tag === "A") return;
+        if (tag === "BUTTON" && active !== orbRef.current) return;
+        // Native button activation already handles Enter when the orb itself is focused.
+        if (active === orbRef.current) return;
+        if (canStop(s)) {
+          e.preventDefault();
+          run(core.stopDictation());
+        } else if (canStart(s)) {
+          e.preventDefault();
+          run(core.startDictation());
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [coreConnected, s]);
+
   return (
     <div className="page">
       {coreConnected && modelsQ.status === "ok" && !selected && (
@@ -182,6 +213,7 @@ export function Dashboard() {
 
       <div className="hero">
         <VoiceOrb
+          buttonRef={orbRef}
           snapshot={snapshot}
           disabled={!coreConnected || !(canStart(s) || canStop(s))}
           onClick={orbClick}

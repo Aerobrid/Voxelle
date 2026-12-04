@@ -118,7 +118,9 @@ export function Vocabulary() {
     core.vocabDeleteProfile().then(
       () => {
         setConfirmDelete(false);
+        setQuery("");
         reloadWords();
+        reloadReport();
         toast("Vocabulary profile deleted");
       },
       (e) => toast(errorText(e), "error"),

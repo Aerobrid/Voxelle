@@ -328,7 +328,7 @@ pub fn discover_words(
     provider: Option<&dyn LlmProvider>,
     cancel: &CancelToken,
 ) -> Result<Vec<VocabWord>, String> {
-    let entries = store.list_history().map_err(|e| e.to_string())?;
+    let entries = store.list_history_for_vocab().map_err(|e| e.to_string())?;
     if entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -586,5 +586,8 @@ mod tests {
         assert!(!store.list_vocab_words(None).unwrap().is_empty());
         store.delete_vocab_profile().unwrap();
         assert!(store.list_vocab_words(None).unwrap().is_empty());
+        // Speech report resets to 0 while History itself remains intact.
+        assert_eq!(analyze_history(&store.list_history_for_vocab().unwrap()).transcripts_analyzed, 0);
+        assert_eq!(store.list_history().unwrap().len(), 1);
     }
 }

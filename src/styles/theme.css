@@ -480,6 +480,12 @@ h2 {
   cursor: default;
 }
 
+.btn svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
 .btn--primary {
   background: var(--grad);
   border-color: transparent;

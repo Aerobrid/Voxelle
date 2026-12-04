@@ -144,6 +144,7 @@ pub fn run() {
             commands::start_assistant_voice,
             commands::run_assistant,
             commands::insert_assistant_text,
+            commands::validate_approved_path,
             commands::pick_approved_paths,
             commands::list_audit_log,
             commands::mcp_status,
