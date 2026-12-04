@@ -117,6 +117,7 @@ export function Select({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${label}: ${current?.label ?? ""}`}
+        title={current?.label}
         disabled={disabled}
         onClick={() => (open ? close() : show())}
         onKeyDown={onButtonKey}

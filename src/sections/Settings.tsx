@@ -94,7 +94,7 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
       <div className="group__title">Microphone</div>
       <div className="group">
         <Row label="Input device" hint={devices.status === "error" ? <span className="error">{devices.error}</span> : undefined}>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="field__inline">
             <Select
               label="Input device"
               value={s.inputDeviceId ?? ""}
@@ -190,7 +190,7 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             </span>
           }
         >
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="field__inline">
             <input
               className="input mono"
               value={s.llmEndpoint}

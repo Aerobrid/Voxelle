@@ -81,6 +81,26 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
     }
   };
 
+  const addPaths = (paths: string[]) => {
+    const incoming = paths.map((p) => p.trim()).filter(Boolean);
+    if (incoming.length === 0) return;
+    const next = [...s.approvedFolders];
+    let added = 0;
+    for (const p of incoming) {
+      if (!next.includes(p)) {
+        next.push(p);
+        added++;
+      }
+    }
+    if (added === 0) {
+      toast("Selected path(s) already approved");
+      return Promise.resolve();
+    }
+    return save({ approvedFolders: next }).then(() => {
+      toast(`Approved ${added} path${added === 1 ? "" : "s"}`, "ok");
+    });
+  };
+
   const addFolder = () => {
     const trimmed = newFolder.trim();
     if (!trimmed) return;
@@ -88,7 +108,16 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
       setNewFolder("");
       return;
     }
-    save({ approvedFolders: [...s.approvedFolders, trimmed] }).then(() => setNewFolder(""));
+    addPaths([trimmed])?.then(() => setNewFolder(""));
+  };
+
+  const browseApproved = (folders: boolean) => {
+    core.pickApprovedPaths(folders).then(
+      (picked) => {
+        if (picked.length > 0) addPaths(picked);
+      },
+      (e) => toast(errorText(e), "error"),
+    );
   };
 
   const removeFolder = (folder: string) => {
@@ -300,28 +329,36 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
 
       <section className="section">
         <div className="section__head">
-          <h2>Approved Folders</h2>
+          <h2>Approved Folders &amp; Files</h2>
+          <div className="actions">
+            <button type="button" className="btn btn--sm" onClick={() => browseApproved(true)}>
+              Browse folders…
+            </button>
+            <button type="button" className="btn btn--sm" onClick={() => browseApproved(false)}>
+              Browse files…
+            </button>
+          </div>
         </div>
         <div className="card">
-          <div className="field__hint" style={{ marginBottom: 8 }}>
-            Only explicitly listed folders can be read by the assistant. Secrets, config, and Voxelle’s database are always blocked.
+          <div className="field__hint" style={{ marginBottom: 10 }}>
+            Only explicitly listed folders and files can be read by the assistant. Secrets, config, and Voxelle’s database are always blocked.
           </div>
-          <div className="actions" style={{ marginBottom: 8 }}>
+          <div className="actions" style={{ marginBottom: 10 }}>
             <input
               className="input"
-              style={{ flex: 1 }}
-              placeholder="C:\\Users\\you\\Documents\\Notes"
+              style={{ flex: "1 1 220px" }}
+              placeholder="C:\\Users\\you\\Documents\\Notes or file path"
               value={newFolder}
               onChange={(e) => setNewFolder(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && addFolder()}
-              aria-label="Folder path to approve"
+              aria-label="Folder or file path to approve"
             />
-            <button className="btn btn--sm" disabled={!newFolder.trim()} onClick={addFolder}>
-              Add folder
+            <button type="button" className="btn btn--sm" disabled={!newFolder.trim()} onClick={addFolder}>
+              Add path
             </button>
           </div>
           {s.approvedFolders.length === 0 ? (
-            <div className="field__hint">No folders approved.</div>
+            <div className="field__hint">No folders or files approved.</div>
           ) : (
             <div className="list">
               {s.approvedFolders.map((folder) => (
@@ -331,6 +368,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
                       <code>{folder}</code>
                     </span>
                     <button
+                      type="button"
                       className="btn btn--ghost btn--sm"
                       aria-label={`Remove ${folder}`}
                       onClick={() => removeFolder(folder)}
@@ -415,7 +453,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
               <span className="field__hint">Required in Authorization header for HTTP requests</span>
             </span>
             <span className="field__control">
-              <code style={{ fontSize: 12 }}>
+              <code style={{ fontSize: 12, wordBreak: "break-all" }}>
                 {mcpData?.token
                   ? tokenVisible
                     ? mcpData.token

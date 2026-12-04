@@ -667,6 +667,98 @@ pub async fn insert_assistant_text(app: AppHandle, text: String) -> Result<crate
     .await
 }
 
+#[cfg(windows)]
+fn open_windows_picker(owner_raw: Option<isize>, folders: bool) -> Result<Vec<String>, String> {
+    use windows::core::{HSTRING, HRESULT};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if init.is_err() {
+            return Err(format!("Could not initialize file picker: {init:?}"));
+        }
+        let result = (|| -> Result<Vec<String>, String> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+            let mut opts = dialog.GetOptions().map_err(|e| e.to_string())?;
+            opts |= FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT | FOS_PATHMUSTEXIST;
+            if folders {
+                opts |= FOS_PICKFOLDERS;
+            } else {
+                opts |= FOS_FILEMUSTEXIST;
+            }
+            dialog.SetOptions(opts).map_err(|e| e.to_string())?;
+            let title = HSTRING::from(if folders {
+                "Select folders to approve for Assistant"
+            } else {
+                "Select files to approve for Assistant"
+            });
+            dialog.SetTitle(&title).map_err(|e| e.to_string())?;
+
+            let owner = owner_raw.map(|raw| HWND(raw as *mut core::ffi::c_void));
+            if let Err(err) = dialog.Show(owner) {
+                if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                    return Ok(Vec::new());
+                }
+                return Err(err.to_string());
+            }
+
+            let items = dialog.GetResults().map_err(|e| e.to_string())?;
+            let count = items.GetCount().map_err(|e| e.to_string())?;
+            let mut paths = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let item = items.GetItemAt(i).map_err(|e| e.to_string())?;
+                let pwstr = item
+                    .GetDisplayName(SIGDN_FILESYSPATH)
+                    .map_err(|e| e.to_string())?;
+                let text = pwstr.to_string();
+                CoTaskMemFree(Some(pwstr.0.cast()));
+                if let Ok(path) = text {
+                    if !path.is_empty() {
+                        paths.push(path);
+                    }
+                }
+            }
+            Ok(paths)
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
+/// Open the native file manager dialog to pick one or more folders or files for Assistant access.
+#[tauri::command]
+pub async fn pick_approved_paths(app: AppHandle, folders: bool) -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let owner_raw = app
+            .get_webview_window("main")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize);
+        blocking(move || {
+            // Run on a dedicated STA thread so IFileOpenDialog always gets apartment-threaded COM.
+            std::thread::spawn(move || open_windows_picker(owner_raw, folders))
+                .join()
+                .map_err(|_| "File picker thread panicked".to_string())?
+        })
+        .await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, folders);
+        Err("File Explorer picker is currently available on Windows; enter or paste a path instead.".into())
+    }
+}
+
 #[tauri::command]
 pub fn list_audit_log(state: State<AppState>) -> Result<Vec<crate::storage::db::AuditRecord>, String> {
     state.store.list_audit_log(50).map_err(|e| e.to_string())

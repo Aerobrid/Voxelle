@@ -316,7 +316,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
     if mode == crate::app_state::SessionMode::Assistant {
         {
             let mut session = st.session.lock().unwrap();
-            if session.generation() == generation && session.apply(Event::TranscriptReady).is_ok() {
+            if session.generation() == generation && session.state() == SessionState::Inserting {
                 let _ = session.apply(Event::Inserted);
                 emit(app, &session.snapshot());
             }

@@ -237,7 +237,7 @@ pub fn resolve_approved_path(
         return Err("path is empty".into());
     }
     if approved_roots.is_empty() {
-        return Err("no folders have been approved in Settings / Assistant".into());
+        return Err("no folders or files have been approved in Assistant & MCP".into());
     }
     let canon = std::fs::canonicalize(requested)
         .map_err(|_| "file does not exist or cannot be resolved".to_string())?;
@@ -249,11 +249,11 @@ pub fn resolve_approved_path(
     }
     let inside = approved_roots.iter().any(|root| {
         std::fs::canonicalize(root)
-            .map(|r| r.is_dir() && canon.starts_with(&r))
+            .map(|r| (r.is_dir() && canon.starts_with(&r)) || (r.is_file() && canon == r))
             .unwrap_or(false)
     });
     if !inside {
-        return Err("path is outside user-approved folders".into());
+        return Err("path is outside user-approved folders or files".into());
     }
     Ok(canon)
 }
@@ -347,6 +347,15 @@ mod tests {
         assert!(resolve_approved_path(&db_file.display().to_string(), &roots, &[]).is_err());
         // Forbidden root (e.g. app data dir)
         assert!(resolve_approved_path(&good_file.display().to_string(), &roots, &[approved.clone()]).is_err());
+
+        // Approved individual file works, while unapproved sibling file is blocked
+        let sibling_file = base.join("sibling.txt");
+        let linked_file = base.join("linked.txt");
+        std::fs::write(&sibling_file, "nope").unwrap();
+        std::fs::write(&linked_file, "ok").unwrap();
+        let file_roots = vec![linked_file.display().to_string()];
+        assert!(resolve_approved_path(&linked_file.display().to_string(), &file_roots, &[]).is_ok());
+        assert!(resolve_approved_path(&sibling_file.display().to_string(), &file_roots, &[]).is_err());
 
         let _ = std::fs::remove_dir_all(base);
     }

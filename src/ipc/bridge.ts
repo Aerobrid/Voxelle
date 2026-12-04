@@ -183,6 +183,7 @@ export const core = {
       approvalToken: approval?.token ?? null,
     }),
   insertAssistantText: (text: string) => call<InsertResult>("insert_assistant_text", { text }),
+  pickApprovedPaths: (folders: boolean) => call<string[]>("pick_approved_paths", { folders }),
   listAuditLog: () => call<AuditRecord[]>("list_audit_log"),
 
   mcpStatus: () => call<McpStatus>("mcp_status"),
