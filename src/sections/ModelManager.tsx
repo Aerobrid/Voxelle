@@ -142,7 +142,7 @@ export function ModelManager() {
   const [q, reload] = useCore(() => core.listModels(), []);
   const [caps] = useCore(() => core.asrCapabilities(), []);
   const [dir] = useCore(() => core.getModelDir(), []);
-  const [settings, reloadSettings] = useCore(() => core.getSettings(), []);
+  const [settings] = useCore(() => core.getSettings(), []);
   const [consentModel, setConsentModel] = useState<ModelInfo | null>(null);
   const [downloading, setDownloading] = useState<DownloadProgress | null>(null);
   const [benchBusy, setBenchBusy] = useState(false);
@@ -177,17 +177,8 @@ export function ModelManager() {
       : null;
   const openFolder = () => core.openModelFolder().catch((e) => toast(errorText(e), "error"));
 
-  const startDownload = async (m: ModelInfo, disableOfflineFirst: boolean) => {
+  const startDownload = (m: ModelInfo) => {
     setConsentModel(null);
-    if (disableOfflineFirst) {
-      try {
-        await core.updateSettings({ offlineMode: false });
-        reloadSettings();
-      } catch (e) {
-        toast(errorText(e), "error");
-        return;
-      }
-    }
     setDownloading({ id: m.id, downloadedBytes: 0, totalBytes: m.sizeBytes });
     core.downloadModel(m.id, true).then(
       () => {
@@ -218,8 +209,6 @@ export function ModelManager() {
       },
     );
   };
-
-  const offlineMode = settings.status === "ok" ? settings.data.offlineMode : true;
 
   return (
     <div className="page">
@@ -294,10 +283,6 @@ export function ModelManager() {
                 <section className="section">
                   <div className="section__head">
                     <h2>Available models</h2>
-                    <span className="chip">
-                      <span className={`dot ${offlineMode ? "dot--ready" : "dot--warming"}`} />
-                      {offlineMode ? "Offline mode on" : "Downloads ready"}
-                    </span>
                   </div>
                   {available.map((m) => {
                     const isDownloading = downloading?.id === m.id;
@@ -358,21 +343,14 @@ export function ModelManager() {
           </p>
           <p className="small muted" style={{ margin: 0 }}>
             Verified by SHA-256 checksum before loading.
-            {offlineMode ? " Offline mode is currently enabled." : ""}
           </p>
           <div className="modal__actions">
             <button className="btn btn--ghost" onClick={() => setConsentModel(null)}>
               Cancel
             </button>
-            {offlineMode ? (
-              <button className="btn btn--primary" onClick={() => startDownload(consentModel, true)}>
-                Allow & download
-              </button>
-            ) : (
-              <button className="btn btn--primary" onClick={() => startDownload(consentModel, false)}>
-                Download
-              </button>
-            )}
+            <button className="btn btn--primary" onClick={() => startDownload(consentModel)}>
+              Download
+            </button>
           </div>
         </Modal>
       )}

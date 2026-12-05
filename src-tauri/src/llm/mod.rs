@@ -67,7 +67,7 @@ impl LlmConfig {
 
     pub fn validate_endpoint(&self) -> Result<net::ValidatedUrl, LlmError> {
         Ok(net::guard_url(
-            self.offline_mode,
+            false,
             &self.endpoint,
             true,
             &[],
@@ -401,17 +401,10 @@ mod tests {
     #[test]
     fn remote_llm_blocked_by_default_while_loopback_allowed_offline() {
         let mut s = crate::storage::Settings::default();
-        s.offline_mode = true;
         s.llm_endpoint = "http://127.0.0.1:11434".into();
         assert!(LlmConfig::from_settings(&s).validate_endpoint().is_ok());
 
         s.llm_endpoint = "https://api.openai.com".into();
-        assert!(matches!(
-            LlmConfig::from_settings(&s).validate_endpoint(),
-            Err(LlmError::Blocked(NetError::OfflineBlocked))
-        ));
-
-        s.offline_mode = false;
         s.llm_allow_remote = false;
         assert!(matches!(
             LlmConfig::from_settings(&s).validate_endpoint(),

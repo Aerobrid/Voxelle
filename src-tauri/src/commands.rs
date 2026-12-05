@@ -295,16 +295,12 @@ pub async fn download_model(app: AppHandle, id: String, consent: bool) -> Result
         use tauri::{Emitter, Manager};
         let state = app.state::<AppState>();
         let entry = catalog_entry(&id).ok_or_else(|| format!("Unknown catalog model: {id}"))?;
-        let offline = state.settings.lock().unwrap().offline_mode;
-        if offline {
-            return Err("Offline mode is enabled. Turn off Offline mode in Settings to download models.".into());
-        }
         let dest = models::model_path(&state.model_dir(), entry);
         let url = format!("{}{}", models::MODEL_SOURCE_BASE, entry.file_name);
         state.download_cancel.store(false, Ordering::SeqCst);
         let mut last_emit = std::time::Instant::now();
         let sha = crate::net::download_file_verified(
-            offline,
+            false,
             &url,
             &dest,
             Some(entry.size_bytes),

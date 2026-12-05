@@ -250,16 +250,13 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             placeholder="Keep technical terms verbatim"
           />
         </Row>
-        <Row label="Allow remote endpoint" hint="Off by default; only when Offline mode is off">
+        <Row label="Allow remote endpoint" hint="Off by default (local only). Turn on only to connect an external HTTPS LLM server.">
           <Switch label="Allow remote endpoint" checked={s.llmAllowRemote} onChange={(v) => save({ llmAllowRemote: v })} />
         </Row>
       </div>
 
       <div className="group__title">Privacy & App</div>
       <div className="group">
-        <Row label="Offline mode" hint="Block all remote downloads; local loopback AI stays available">
-          <Switch label="Offline mode" checked={s.offlineMode} onChange={(v) => save({ offlineMode: v })} />
-        </Row>
         <Row label="Save history" hint="Store transcripts locally on this device">
           <Switch label="Save history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
         </Row>
