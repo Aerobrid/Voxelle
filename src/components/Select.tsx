@@ -55,13 +55,18 @@ export function Select({
     if (options[i] && options[i].value !== value) onChange(options[i].value);
   };
 
-  // Open upward when the list would run off the bottom of the window.
+  // Open upward when the list would run off the bottom of the window, and cap height to fit.
   useLayoutEffect(() => {
     if (!open || !root.current || !list.current) return;
     const r = root.current.getBoundingClientRect();
-    setUpward(r.bottom + list.current.offsetHeight + 12 > window.innerHeight && r.top > list.current.offsetHeight);
+    const spaceBelow = window.innerHeight - r.bottom - 16;
+    const spaceAbove = r.top - 16;
+    const naturalH = list.current.scrollHeight + 12;
+    const goUp = spaceBelow < naturalH && spaceAbove > spaceBelow;
+    setUpward(goUp);
+    list.current.style.maxHeight = `${Math.max(120, Math.min(280, goUp ? spaceAbove : spaceBelow))}px`;
     list.current.focus();
-  }, [open]);
+  }, [open, options.length]);
 
   useEffect(() => {
     if (!open) return;
