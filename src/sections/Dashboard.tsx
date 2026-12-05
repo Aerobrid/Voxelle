@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { core, onCleanupResult } from "../ipc/bridge";
+import { core } from "../ipc/bridge";
 import { canCancel, canStart, canStop } from "../ipc/transitions";
 import type { DictationResult } from "../ipc/types";
 import { toast, useAppStore } from "../state/store";
@@ -16,57 +16,31 @@ const OUTCOME_TEXT: Record<string, string> = {
 };
 
 function LastResult({ result, onStats }: { result: DictationResult; onStats: () => void }) {
-  const initial = result.editedText ?? result.transcript;
-  const [text, setText] = useState(initial);
-  const [aiBusy, setAiBusy] = useState(false);
+  const savedText = result.editedText ?? result.transcript;
+  const [text, setText] = useState(savedText);
+  const aiBusy = useAppStore((s) => s.cleanupBusy);
+  const runAiRewrite = useAppStore((s) => s.runAiRewrite);
+  const applyCleanupEdit = useAppStore((s) => s.applyCleanupEdit);
   useEffect(() => setText(result.editedText ?? result.transcript), [result]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unsub: (() => void) | undefined;
-    onCleanupResult((ev) => {
-      if (!disposed && ev.historyId === result.historyId) {
-        setText(ev.editedText);
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unsub = fn;
-    });
-    return () => {
-      disposed = true;
-      unsub?.();
-    };
-  }, [result.historyId]);
-
   const edited = text !== result.transcript;
+  const dirty = text !== savedText;
   const copy = () =>
     core.copyText(text).then(
       () => toast("Copied"),
       (e) => toast(errorText(e), "error"),
     );
   const saveEdit = () => {
-    if (!result.historyId) return;
+    if (!result.historyId || !dirty) return;
     core.setHistoryEdit(result.historyId, text).then(
-      () => toast("Saved"),
+      (entry) => {
+        applyCleanupEdit(result.historyId, entry.editedText);
+        toast("Edit saved to History");
+      },
       (e) => toast(errorText(e), "error"),
     );
   };
-  const aiRewrite = (action: string) => {
-    if (aiBusy) return;
-    setAiBusy(true);
-    core.runCleanup(result.historyId, result.transcript, action).then(
-      (res) => {
-        setAiBusy(false);
-        setText(res.text);
-        toast(`Rewritten (${res.latencyMs} ms)`);
-      },
-      (e) => {
-        setAiBusy(false);
-        const msg = errorText(e);
-        if (!msg.toLowerCase().includes("cancelled")) toast(msg, "error");
-      },
-    );
-  };
+  const aiRewrite = (action: string) => runAiRewrite(result.historyId, result.transcript, action);
 
   return (
     <section className="section">
@@ -92,9 +66,11 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
             <IconCopy />
             {edited ? "Copy edited" : "Copy"}
           </button>
-          <button className="btn btn--ghost" onClick={saveEdit} disabled={!edited || !result.historyId}>
-            Save
-          </button>
+          {dirty && result.historyId && (
+            <button className="btn btn--ghost" onClick={saveEdit}>
+              Save edit
+            </button>
+          )}
           {aiBusy ? (
             <button className="btn btn--ghost btn--sm" onClick={() => core.cancelLlm()}>
               Cancel AI

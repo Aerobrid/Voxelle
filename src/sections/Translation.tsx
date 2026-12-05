@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { core, onTranslationResult } from "../ipc/bridge";
-import type { Settings, TranslationOutput } from "../ipc/types";
+import { useState } from "react";
+import { core } from "../ipc/bridge";
+import type { Settings } from "../ipc/types";
 import { canStart, canStop } from "../ipc/transitions";
 import { errorText, useCore } from "../state/useCore";
 import { toast, useAppStore } from "../state/store";
@@ -31,27 +31,11 @@ function TranslationForm({ initial }: { initial: Settings }) {
   const [s, setS] = useState(initial);
   const [caps] = useCore(() => core.asrCapabilities(), []);
   const snapshot = useAppStore((st) => st.snapshot);
-  const [sourceText, setSourceText] = useState("");
-  const [output, setOutput] = useState<TranslationOutput | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let disposed = false;
-    let unsub: (() => void) | undefined;
-    onTranslationResult((res) => {
-      if (!disposed) {
-        setOutput(res);
-        setSourceText(res.sourceText);
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unsub = fn;
-    });
-    return () => {
-      disposed = true;
-      unsub?.();
-    };
-  }, []);
+  const sourceText = useAppStore((st) => st.translationSource);
+  const setSourceText = useAppStore((st) => st.setTranslationSource);
+  const output = useAppStore((st) => st.lastTranslation);
+  const busy = useAppStore((st) => st.translationBusy);
+  const runTextTranslateInStore = useAppStore((st) => st.runTextTranslate);
 
   const save = (patch: Partial<Settings>) =>
     core.updateSettings(patch).then(setS, (e) => toast(errorText(e), "error"));
@@ -86,18 +70,7 @@ function TranslationForm({ initial }: { initial: Settings }) {
   };
 
   const runTextTranslate = () => {
-    if (!sourceText.trim() || busy) return;
-    setBusy(true);
-    core.translateText(sourceText, s.translateSourceLang, s.translateTargetLang).then(
-      (res) => {
-        setBusy(false);
-        setOutput(res);
-      },
-      (e) => {
-        setBusy(false);
-        toast(errorText(e), "error");
-      },
-    );
+    runTextTranslateInStore(sourceText, s.translateSourceLang, s.translateTargetLang);
   };
 
   return (

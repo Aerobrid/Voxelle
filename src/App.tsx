@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { useAppStore } from "./state/store";
-import { onDictationResult, onSessionUpdate } from "./ipc/bridge";
+import { onCleanupResult, onDictationResult, onSessionUpdate, onTranslationResult } from "./ipc/bridge";
 import { Dashboard } from "./sections/Dashboard";
 import { History } from "./sections/History";
 import { ModelManager } from "./sections/ModelManager";
@@ -17,6 +17,9 @@ export default function App() {
   const section = useAppStore((s) => s.section);
   const setSnapshot = useAppStore((s) => s.setSnapshot);
   const setLastResult = useAppStore((s) => s.setLastResult);
+  const applyCleanupEdit = useAppStore((s) => s.applyCleanupEdit);
+  const setLastTranslation = useAppStore((s) => s.setLastTranslation);
+  const setTranslationSource = useAppStore((s) => s.setTranslationSource);
 
   useEffect(() => {
     // Subscribing is async: if cleanup runs first (React StrictMode mounts twice), unsubscribe as
@@ -26,11 +29,16 @@ export default function App() {
     const keep = (fn: () => void) => (disposed ? fn() : unsubs.push(fn));
     onSessionUpdate(setSnapshot).then(keep);
     onDictationResult(setLastResult).then(keep);
+    onCleanupResult((ev) => applyCleanupEdit(ev.historyId, ev.editedText)).then(keep);
+    onTranslationResult((res) => {
+      setLastTranslation(res);
+      setTranslationSource(res.sourceText);
+    }).then(keep);
     return () => {
       disposed = true;
       unsubs.forEach((u) => u());
     };
-  }, [setSnapshot, setLastResult]);
+  }, [setSnapshot, setLastResult, applyCleanupEdit, setLastTranslation, setTranslationSource]);
 
   return (
     <div className="app">

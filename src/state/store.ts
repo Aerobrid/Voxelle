@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import type { DictationResult, SessionSnapshot } from "../ipc/types";
-import { isTauri } from "../ipc/bridge";
+import type { DictationResult, SessionSnapshot, TranslationOutput } from "../ipc/types";
+import { core, isTauri } from "../ipc/bridge";
 
 export type SectionId =
   | "dashboard"
@@ -51,8 +51,17 @@ interface AppState {
   lastResult: DictationResult | null;
   /** This session's dictations, newest first (timings are not stored on disk). */
   recentResults: DictationResult[];
+  cleanupBusy: boolean;
+  translationSource: string;
+  lastTranslation: TranslationOutput | null;
+  translationBusy: boolean;
   toasts: Toast[];
   setLastResult: (r: DictationResult) => void;
+  applyCleanupEdit: (historyId: string | null, editedText: string | null) => void;
+  runAiRewrite: (historyId: string | null, transcript: string, action: string) => void;
+  setTranslationSource: (text: string) => void;
+  setLastTranslation: (t: TranslationOutput | null) => void;
+  runTextTranslate: (text: string, sourceLang: string, targetLang: string) => void;
   setSection: (s: SectionId) => void;
   setSnapshot: (s: SessionSnapshot) => void;
   pushToast: (text: string, tone?: ToastTone) => void;
@@ -68,9 +77,51 @@ export const useAppStore = create<AppState>((set, get) => ({
   snapshot: IDLE,
   lastResult: null,
   recentResults: [],
+  cleanupBusy: false,
+  translationSource: "",
+  lastTranslation: null,
+  translationBusy: false,
   toasts: [],
   setLastResult: (lastResult) =>
     set((s) => ({ lastResult, recentResults: [lastResult, ...s.recentResults].slice(0, RECENT_RESULTS_MAX) })),
+  applyCleanupEdit: (historyId, editedText) =>
+    set((s) => {
+      if (!s.lastResult) return s;
+      if (historyId != null && s.lastResult.historyId !== historyId) return s;
+      return { lastResult: { ...s.lastResult, editedText } };
+    }),
+  runAiRewrite: (historyId, transcript, action) => {
+    if (get().cleanupBusy) return;
+    set({ cleanupBusy: true });
+    core.runCleanup(historyId, transcript, action).then(
+      (res) => {
+        set({ cleanupBusy: false });
+        get().applyCleanupEdit(historyId, res.text);
+        get().pushToast(`Rewritten (${res.latencyMs} ms)`);
+      },
+      (e) => {
+        set({ cleanupBusy: false });
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!msg.toLowerCase().includes("cancelled")) get().pushToast(msg, "error");
+      },
+    );
+  },
+  setTranslationSource: (translationSource) => set({ translationSource }),
+  setLastTranslation: (lastTranslation) => set({ lastTranslation }),
+  runTextTranslate: (text, sourceLang, targetLang) => {
+    if (!text.trim() || get().translationBusy) return;
+    set({ translationBusy: true });
+    core.translateText(text, sourceLang, targetLang).then(
+      (res) => {
+        set({ translationBusy: false, lastTranslation: res });
+      },
+      (e) => {
+        set({ translationBusy: false });
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!msg.toLowerCase().includes("cancelled")) get().pushToast(msg, "error");
+      },
+    );
+  },
   setSection: (section) => set({ section }),
   setSnapshot: (snapshot) => set({ snapshot }),
   pushToast: (text, tone = "ok") => {
