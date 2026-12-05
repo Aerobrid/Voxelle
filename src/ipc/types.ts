@@ -132,7 +132,6 @@ export interface Settings {
   llmProviderKind: "ollama" | "openai-compat";
   llmEndpoint: string;
   llmModel: string;
-  llmAllowRemote: boolean;
   cleanupPrompt: string;
 
   translateHotkey: string | null;

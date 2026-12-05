@@ -36,7 +36,6 @@ pub struct Settings {
     pub llm_provider_kind: String,
     pub llm_endpoint: String,
     pub llm_model: String,
-    pub llm_allow_remote: bool,
     pub cleanup_prompt: String,
 
     // P2: Voice translation
@@ -84,7 +83,6 @@ impl Default for Settings {
             llm_provider_kind: "ollama".into(),
             llm_endpoint: "http://127.0.0.1:11434".into(),
             llm_model: String::new(),
-            llm_allow_remote: false,
             cleanup_prompt: String::new(),
 
             translate_hotkey: None,

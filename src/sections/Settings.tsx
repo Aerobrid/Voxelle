@@ -250,9 +250,6 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             placeholder="Keep technical terms verbatim"
           />
         </Row>
-        <Row label="Allow remote endpoint" hint="Off by default (local only). Turn on only to connect an external HTTPS LLM server.">
-          <Switch label="Allow remote endpoint" checked={s.llmAllowRemote} onChange={(v) => save({ llmAllowRemote: v })} />
-        </Row>
       </div>
 
       <div className="group__title">Privacy & App</div>
