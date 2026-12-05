@@ -254,8 +254,22 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
 
       <div className="group__title">Privacy & App</div>
       <div className="group">
-        <Row label="Save history" hint="Store transcripts locally on this device">
+        <Row label="Save history" hint="Store spoken dictations locally on this device">
           <Switch label="Save history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
+        </Row>
+        <Row label="Save translations to history" hint="Keep voice translations in History (off keeps Word Coach focused on your speech)">
+          <Switch
+            label="Save translations to history"
+            checked={s.saveTranslationsInHistory}
+            onChange={(v) => save({ saveTranslationsInHistory: v })}
+          />
+        </Row>
+        <Row label="Save AI rewrites to history" hint="Save Clean up / Concise / Pro rewrites into History entries">
+          <Switch
+            label="Save AI rewrites to history"
+            checked={s.saveAiEditsInHistory}
+            onChange={(v) => save({ saveAiEditsInHistory: v })}
+          />
         </Row>
         <Row label="Keep in tray on close" hint="Keep shortcuts active after closing the window">
           <Switch label="Keep in tray on close" checked={s.closeToTray} onChange={(v) => save({ closeToTray: v })} />

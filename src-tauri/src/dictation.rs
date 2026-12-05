@@ -199,7 +199,21 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
     }
 
     let mode = *st.session_mode.lock().unwrap();
-    let (language, use_gpu, model_id, store, cleanup_opts, ai_mode, llm_cfg, custom_prompt, tr_src, tr_tgt, tr_eng) = {
+    let (
+        language,
+        use_gpu,
+        model_id,
+        store,
+        save_translations,
+        save_ai_edits,
+        cleanup_opts,
+        ai_mode,
+        llm_cfg,
+        custom_prompt,
+        tr_src,
+        tr_tgt,
+        tr_eng,
+    ) = {
         let s = st.settings.lock().unwrap();
         let lang = if mode == crate::app_state::SessionMode::Translate {
             (s.translate_source_lang != "auto").then(|| s.translate_source_lang.clone())
@@ -216,6 +230,8 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
             s.prefer_gpu,
             s.selected_speech_model_id.clone(),
             s.store_transcripts,
+            s.save_translations_in_history,
+            s.save_ai_edits_in_history,
             opts,
             s.ai_cleanup_mode.clone(),
             crate::llm::LlmConfig::from_settings(&s),
@@ -376,8 +392,10 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         let _ = app.emit("translation_result", tr);
     }
 
-    // Persist the RAW transcript (never overwritten by AI/cleanup output) unless storage is disabled.
-    let history_id = store.then(|| {
+    // Persist the RAW transcript (never overwritten by AI/cleanup output) unless disabled.
+    // Voice translations are excluded from History unless `save_translations` is enabled.
+    let should_store = store && (mode != crate::app_state::SessionMode::Translate || save_translations);
+    let history_id = should_store.then(|| {
         // Unique across restarts: time-based plus a per-run counter.
         let id = format!(
             "h{}-{}",
@@ -446,35 +464,44 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
 
     if mode == crate::app_state::SessionMode::Dictation && ai_mode != "off" && !llm_cfg.model.trim().is_empty() {
         if let Ok(action) = crate::llm::CleanupAction::parse(&ai_mode) {
-            if let Some(hid) = history_id {
-                let raw_copy = transcription.text;
-                let bg_app = app.clone();
-                std::thread::spawn(move || {
-                    let st = state(&bg_app);
-                    st.llm_cancel.reset();
-                    if let Ok(provider) = crate::llm::HttpLlmProvider::new(llm_cfg) {
-                        if let Ok((res, _)) = crate::llm::cleanup_history_entry(
+            let raw_copy = transcription.text;
+            let bg_app = app.clone();
+            std::thread::spawn(move || {
+                let st = state(&bg_app);
+                st.llm_cancel.reset();
+                if let Ok(provider) = crate::llm::HttpLlmProvider::new(llm_cfg) {
+                    let res = match (save_ai_edits, history_id.as_deref()) {
+                        (true, Some(hid)) => crate::llm::cleanup_history_entry(
                             &st.store,
                             &provider,
-                            &hid,
+                            hid,
                             &raw_copy,
                             action,
                             &custom_prompt,
                             &st.llm_cancel,
-                        ) {
-                            let _ = bg_app.emit(
-                                "cleanup_result",
-                                serde_json::json!({
-                                    "historyId": hid,
-                                    "editedText": res.text,
-                                    "latencyMs": res.latency_ms,
-                                    "isLocal": res.is_local,
-                                }),
-                            );
-                        }
+                        )
+                        .map(|(r, _)| r),
+                        _ => crate::llm::run_cleanup(
+                            &provider,
+                            action,
+                            &raw_copy,
+                            &custom_prompt,
+                            &st.llm_cancel,
+                        ),
+                    };
+                    if let Ok(res) = res {
+                        let _ = bg_app.emit(
+                            "cleanup_result",
+                            serde_json::json!({
+                                "historyId": history_id,
+                                "editedText": res.text,
+                                "latencyMs": res.latency_ms,
+                                "isLocal": res.is_local,
+                            }),
+                        );
                     }
-                });
-            }
+                }
+            });
         }
     }
     Ok(result)
@@ -482,7 +509,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
 
 fn audio_problem(c: &CapturedAudio) -> Option<String> {
     if c.duration_ms() < MIN_RECORDING_MS {
-        return Some("Recording too short — hold the key a little longer.".into());
+        return Some("Recording too short — speak before stopping, or hold push-to-talk longer.".into());
     }
     let peak = c.pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     if peak < SILENCE_PEAK {

@@ -429,8 +429,17 @@ fn open_stream(
     device_id: Option<&str>,
     shared: &Arc<Shared>,
 ) -> Result<(cpal::Stream, u32, Option<String>), AudioError> {
+    if let Some(id) = device_id {
+        // If a saved device ID is missing/unplugged right now, fall back to default immediately
+        // instead of burning 500 ms retrying a disconnected endpoint ID.
+        if let Err(e) = pick_device(Some(id)) {
+            eprintln!("[voxelle] requested device unavailable ({e}); using system default input");
+            return open_stream(None, shared);
+        }
+    }
+
     // Bluetooth headsets often take 200-900 ms to activate the Hands-Free AG capture endpoint on
-    // Windows. Retry the requested device briefly before falling back to the system default.
+    // Windows, or Windows may momentarily have no default endpoint while switching devices.
     let delays_ms = [150u64, 350];
     let mut last_err = match open_device_stream(device_id, shared) {
         Ok(res) => return Ok(res),
@@ -450,8 +459,8 @@ fn open_stream(
     }
 
     if device_id.is_some() {
-        eprintln!("[voxelle] requested device unavailable; falling back to system default input");
-        return open_device_stream(None, shared);
+        eprintln!("[voxelle] requested device failed ({last_err}); falling back to system default input");
+        return open_stream(None, shared);
     }
 
     Err(last_err)
@@ -482,18 +491,19 @@ fn pick_device(device_id: Option<&str>) -> Result<cpal::Device, AudioError> {
             Err(AudioError::NoDevice(format!("device not found: {id}")))
         }
         None => {
-            let default = host
+            let dev = host
                 .default_input_device()
+                .or_else(|| host.input_devices().ok().and_then(|mut ds| ds.next()))
                 .ok_or_else(|| AudioError::NoDevice("no default microphone available".into()))?;
             // Resolve "the default" to the concrete endpoint. cpal opens its virtual default device
             // through ActivateAudioInterfaceAsync, which on the dev machine started failing with
             // RPC_E_CHANGED_MODE after a few recordings and then on every one; the concrete
             // endpoint goes through IMMDevice::Activate, which does not.
-            Ok(default
+            Ok(dev
                 .id()
                 .ok()
                 .and_then(|id| host.device_by_id(&id))
-                .unwrap_or(default))
+                .unwrap_or(dev))
         }
     }
 }

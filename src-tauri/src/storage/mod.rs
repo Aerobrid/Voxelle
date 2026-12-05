@@ -15,6 +15,8 @@ pub struct Settings {
     pub auto_capitalize: bool,
     pub remove_filler_words: bool,
     pub store_transcripts: bool,
+    pub save_translations_in_history: bool,
+    pub save_ai_edits_in_history: bool,
     pub retention_days: Option<u32>,
     pub prefer_gpu: bool,
     /// cpal device id; None = system default microphone.
@@ -66,6 +68,8 @@ impl Default for Settings {
             auto_capitalize: true,
             remove_filler_words: false, // cleanup off by default
             store_transcripts: true,
+            save_translations_in_history: false,
+            save_ai_edits_in_history: false,
             retention_days: None, // keep forever until the user chooses
             // GPU when this build has it: on the dev machine Vulkan was 12-27x faster (decisions.md).
             prefer_gpu: crate::asr::GPU_COMPILED,

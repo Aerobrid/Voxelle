@@ -116,6 +116,8 @@ export interface Settings {
   autoCapitalize: boolean;
   removeFillerWords: boolean; // cleanup off by default
   storeTranscripts: boolean; // false disables history storage entirely
+  saveTranslationsInHistory: boolean; // false keeps voice translations out of History/Word Coach
+  saveAiEditsInHistory: boolean; // false keeps Clean up/Pro/Concise rewrites out of History
   retentionDays: number | null; // null = keep forever
   preferGpu: boolean;
   inputDeviceId: string | null; // null = system default microphone

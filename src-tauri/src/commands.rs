@@ -477,13 +477,17 @@ pub async fn run_cleanup(
         use tauri::Manager;
         let state = app.state::<AppState>();
         let parsed = crate::llm::CleanupAction::parse(&action)?;
-        let (cfg, prompt) = {
+        let (cfg, prompt, save_ai_edits) = {
             let s = state.settings.lock().unwrap();
-            (crate::llm::LlmConfig::from_settings(&s), s.cleanup_prompt.clone())
+            (
+                crate::llm::LlmConfig::from_settings(&s),
+                s.cleanup_prompt.clone(),
+                s.save_ai_edits_in_history,
+            )
         };
         state.llm_cancel.reset();
         let provider = crate::llm::HttpLlmProvider::new(cfg).map_err(|e| e.to_string())?;
-        if let Some(hid) = history_id.as_deref() {
+        if let (true, Some(hid)) = (save_ai_edits, history_id.as_deref()) {
             let (res, _) = crate::llm::cleanup_history_entry(
                 &state.store,
                 &provider,

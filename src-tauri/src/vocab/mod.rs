@@ -102,7 +102,8 @@ pub fn analyze_history(entries: &[HistoryEntry]) -> SpeechCoachReport {
     let mut sentence_lengths: Vec<usize> = Vec::new();
 
     for entry in entries {
-        let text = entry.edited_text.as_deref().unwrap_or(&entry.raw_transcript);
+        // Always analyze the user's actual spoken words, never AI rewrites or translated edits.
+        let text = &entry.raw_transcript;
         for sent in split_sentences(text) {
             let tokens = tokenize(&sent);
             if tokens.is_empty() {
@@ -337,7 +338,7 @@ pub fn discover_words(
     let mut transcript_vocab = HashSet::new();
     let mut vague_sentences: Vec<(String, String)> = Vec::new(); // (vague_word, sentence)
     for e in entries.iter().take(30) {
-        let text = e.edited_text.as_deref().unwrap_or(&e.raw_transcript);
+        let text = &e.raw_transcript;
         for sent in split_sentences(text) {
             let toks = tokenize(&sent);
             for t in &toks {
@@ -505,8 +506,10 @@ mod tests {
 
     #[test]
     fn analyzes_fillers_vague_words_and_diversity() {
+        let mut e1 = entry("1", "Um this is a very good thing. This is a good thing.");
+        e1.edited_text = Some("This is an exceptional solution.".into());
         let entries = vec![
-            entry("1", "Um this is a very good thing. This is a good thing."),
+            e1,
             entry("2", "Uh, the latency was really bad."),
         ];
         let rep = analyze_history(&entries);
