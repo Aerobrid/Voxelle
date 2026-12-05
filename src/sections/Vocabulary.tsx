@@ -159,7 +159,7 @@ export function Vocabulary() {
           </div>
           <div className="field">
             <span className="field__label">
-              <span>Pause analysis</span>
+              <span>Stop analysis</span>
               <span className="field__hint">Stop reading retained transcripts for word suggestions</span>
             </span>
             <span className="field__control">
