@@ -55,7 +55,7 @@ None of these were exercised by a person in the running app.
 | 0.2 | CPU inference | implemented | bench: base p50 1.77 s / clip (after the /O2 build fix) |
 | 0.2 | GPU (Vulkan) + automatic CPU fallback | implemented (GPU) / experimental (fallback) | GTX 1080 Vulkan 12–27× faster (table below); fallback path written, not forced-tested |
 | 0.2 | Flash attention on GPU loads | implemented | Release bench 2026-10-17 Vulkan p50: Base 105 ms, Small 240 ms, Turbo 724 ms (was 144/299/947), WER unchanged; CPU keeps it off (measured slower) |
-| 0.2 | CUDA build (`gpu-cuda`) | unavailable (toolchain) | CUDA 12.4 rejects VS 2026; with the override its front end crashes. Needs newer CUDA 12.x or VS 2022 tools; CUDA 13 dropped the GTX 1080 |
+| 0.2 | CUDA build | not pursued | No `gpu-cuda` Cargo feature exists. CUDA 12.4 rejected VS 2026 and CUDA 13 dropped the GTX 1080; Vulkan-only was decided (decisions.md 2026-10-17) |
 | 0.2 | CPU advice when a heavy model runs on the CPU | implemented | 3 unit tests; real app showed it with the measured 8.1× (GPU off, Turbo) |
 | 0.2 | Your own whisper.cpp model files (folder scan, select, format check each load, no checksum) | implemented | 2 tests incl. path-traversal ids; real app: listed, selected, loaded on GPU. "Open folder" button not clicked (would open Explorer on the user's desktop) |
 | 0.2 | Cancellation | implemented | test: cancel mid-run → `Cancelled`, backend reusable; granularity = one encoder pass (upstream) |
@@ -113,7 +113,7 @@ WER is identical across models (the same 3 normalization misses: "nine"→"9", "
 |---|---|---|
 | P1 Local AI text cleanup & rewriting | experimental | `llm/mod.rs` (Ollama + OpenAI-compatible via `net::guard_url`), async `cleanup_result` post-dictation, Settings controls, Dashboard inline `Clean up` / `Concise` / `Pro` / `Original` (raw transcript immutable in SQLite); 2 unit tests pass |
 | P2 Dictation translation | experimental | `translate/mod.rs` + `asr::whisper` `set_translate` + `Translate` hotkey + `Translation` page + missing-model guard; 2 unit tests pass |
-| P3 Word Coach / Vocabulary | experimental | SQLite `vocab_words`, 20-entry seed + `<model_dir>/dictionaries/*.{json,tsv}` loader, `analyze_history`, discovery/ranking/known-word exclusion, `Word Coach` page; 4 unit tests pass |
+| P3 Word Coach / Vocabulary | experimental | SQLite `vocab_words` + `vocab_seen`, embedded WordNet 3.0-based lexicon (>20,000 entries, `builtin_lexicon.tsv.gz`), `analyze_history`, discovery/ranking/known-word exclusion, `Word Coach` page; 13 `vocab` unit tests pass (2026-12-06). `Lexicon::load` ignores `<model_dir>/dictionaries`, so the "open dictionary folder" command opens a folder nothing reads (no UI calls it) |
 | P4 Voice AI assistant + PolicyEngine | experimental | `policy/mod.rs` + `assistant/mod.rs` + `Assistant` hotkey + explicit approval UI + approved folders + audit log; 5 unit/red-team tests pass |
 | P5 Local MCP server | experimental | `mcp/mod.rs` (`voxelle --mcp` stdio + optional loopback `127.0.0.1` HTTP with Host/Origin/Bearer auth, 6 scoped tools, `docs/mcp-setup.md`); 3 unit/integration tests pass |
 | P6 Performance & future | planned | Deferred post-feature hardening items |

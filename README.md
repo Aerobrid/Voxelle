@@ -18,20 +18,20 @@ transcripts stay on your machine.
 | Area | What you get |
 |---|---|
 | **Dictation** | Global shortcuts for toggle, push-to-talk, cancel, translate and assistant. A small always-on-top indicator that never steals focus. Text is inserted at the cursor by typing, by pasting (your clipboard is restored afterward), or, if neither is safe, by copying it with an explanation of why. |
-| **Speech models** | whisper.cpp models from tiny to large-v3-turbo. Optional GPU (Vulkan) with automatic CPU fallback. Consented in-app downloads checked against pinned SHA-256 hashes. Per-machine benchmark and recommendation. Your own `.bin` files are supported too. |
+| **Speech models** | whisper.cpp models from Base to Large v3 Turbo in the built-in catalog; any other whisper.cpp `.bin` (e.g. Tiny) works as your own file. Optional GPU (Vulkan) with automatic CPU fallback. Consented in-app downloads checked against pinned SHA-256 hashes. Per-machine benchmark and recommendation. Your own `.bin` files are supported too. |
 | **Clean-up** | Deterministic punctuation, capitalization and filler-word removal. Optional rewriting with a **local** LLM (Ollama or any OpenAI-compatible server on your machine): *Clean up*, *Concise*, *Professional*. The raw transcript is always kept, unchanged. |
 | **Dictionary & snippets** | Teach it names and jargon (they also guide recognition). Say a trigger phrase to insert saved text. |
 | **Translation** | Speak in one language and insert another, using Whisper's built-in translate-to-English or your local LLM. |
 | **Word Coach** | Suggests better words based on how you actually speak, with a speech report (fillers, vague words, variety). |
 | **Assistant & MCP** | A voice assistant whose tools run only through a deny-by-default policy engine with per-call approval, plus a local MCP server (stdio, or loopback HTTP with a token) so other local AI tools can search your transcripts. |
-| **History & stats** | Search, edit, copy, export or delete dictations. Retention limits. Timing and speed stats. |
+| **History & stats** | Search, edit, copy, export or delete dictations, or turn history off. Timing and speed stats. |
 
 ## Privacy model in one paragraph
 
 The dictation path (microphone → Whisper → clean-up → insertion) never touches the network. All
-network access goes through one module (`src-tauri/src/net`). It allows only model downloads from
-Hugging Face after you consent in the app, plus loopback (`127.0.0.1`/`localhost`) calls to your own
-LLM server. AI output never replaces the raw transcript. Clean-up, translation and Word Coach
+network destinations are approved by one module (`src-tauri/src/net`). It allows only model
+downloads from Hugging Face after you consent in the app, plus loopback (`127.0.0.1`/`localhost`)
+calls to your own LLM server. AI output never replaces the raw transcript. Clean-up, translation and Word Coach
 LLM calls get no tools. Assistant tools go through the policy engine described in
 [`docs/01-security.md`](docs/01-security.md).
 

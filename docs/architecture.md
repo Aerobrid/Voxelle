@@ -87,8 +87,10 @@ All Rust paths are under `src-tauri/src/`.
   tiers, single-use approval tokens bound to the exact arguments, approved folders, audit log).
 - `mcp/` — MCP server over stdio (`voxelle --mcp`) or loopback HTTP (Host/Origin/Bearer checks,
   size, header and time limits).
-- `net/` — the **single** network module. Deny-by-default host allowlist; HTTPS for remote hosts;
-  loopback allowed for the local LLM. The dictation loop never calls it.
+- `net/` — the **single** network gate. Every URL is approved by `net::guard_url` (deny-by-default
+  host allowlist, HTTPS for remote hosts, loopback for the local LLM). Model downloads are performed
+  here; `llm/` sends its own `reqwest` requests after the URL passes the same guard. The dictation
+  loop never uses the network unless AI clean-up or LLM translation is turned on (loopback only).
 - `storage/` — SQLite schema, migrations, queries; settings struct with defaults.
 
 ## Dictation state machine (P0 §0.1)
@@ -104,7 +106,9 @@ All Rust paths are under `src-tauri/src/`.
    └──────────────── (reset) ◄────────────────┴──────────────── (reset) ◄─────── copied-only
 ```
 States: `idle · recording · processing · inserting · completed · cancelled · failed`. Illegal
-transitions are rejected. Entering any terminal/cancel/error state **releases the mic**. Exactly one
+transitions are rejected. Cancel and error always **release the mic**; a completed dictation
+releases it too unless "Keep mic ready" is on, in which case the stream stays open until the idle
+timeout. Exactly one
 active session at a time (new start requests while non-idle are refused, not queued).
 
 ## Security posture (summary; authoritative in 01-security.md)
@@ -118,7 +122,8 @@ active session at a time (new start requests while non-idle are refused, not que
 - Network egress only through `net/`.
 
 ## Data & storage
-- SQLite file in the per-user app data dir (`VOXELLE_DATA_DIR` overrides it). Tables: `settings`
+- SQLite file in the per-user app data dir (Tauri's app data directory; `VOXELLE_DATA_DIR` overrides
+  it only for `voxelle --mcp`). Tables: `settings`
   (one JSON row), `history` (immutable `raw_transcript` enforced by a trigger, separate
   `edited_text`), `model_facts` (verification + measured speed), `vocab_words`, `vocab_seen`,
   `policy_audit_log`, `kv_meta` (e.g. the MCP token), `snippets`, `personal_dictionary`.
@@ -127,12 +132,14 @@ active session at a time (new start requests while non-idle are refused, not que
   (`storage_info` reports `persistent: false`; the UI does not show this yet).
 - History export (JSON to Downloads), per-entry delete, clear all, retention, and a switch that
   turns transcript storage off entirely.
-- Model weights live in a user-selectable model folder, never in the DB, never committed.
+- Model weights live in the model folder (a `model_dir` setting exists but has no UI yet), never in
+  the DB, never committed.
 
 ## UI ↔ core events
 `session_update` (state + mic level), `dictation_result`, `translation_result`,
-`assistant_voice_prompt`, `shortcut_capture`, `model_download_progress`, `audio_devices_changed`,
-`cleanup_result`. `src/ipc/bridge.ts` has a typed subscribe helper for each.
+`assistant_voice_prompt`, `shortcut_capture`, `model_download_progress`, `audio_devices_changed`.
+The UI also subscribes to `cleanup_result`, which the core does not currently emit (an unused
+listener; see developer-guide.md §12.2). `src/ipc/bridge.ts` has a typed subscribe helper for each.
 
 ## Priorities
 P0 (dictation) is still *in progress*: its definition of done needs a real-voice run from another
