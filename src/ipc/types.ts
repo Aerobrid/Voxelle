@@ -240,6 +240,7 @@ export interface VocabWord {
 export interface DictionaryFile {
   fileName: string;
   entryCount: number;
+  error?: string | null;
 }
 
 export interface StorageInfo {

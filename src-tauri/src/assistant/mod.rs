@@ -124,7 +124,7 @@ pub fn execute_tool(
         "get_speech_coach_summary" => {
             let entries = ctx
                 .store
-                .list_history()
+                .list_history_for_vocab()
                 .map_err(|e| PolicyDecision::Deny(e.to_string()))?;
             let report = vocab::analyze_history(&entries);
             serde_json::to_string(&report).unwrap_or_else(|_| "{}".into())

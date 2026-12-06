@@ -13,8 +13,19 @@ const REGISTERS: Array<[Settings["vocabRegister"], string]> = [
   ["technical", "Technical"],
   ["literary", "Literary"],
   ["historical", "Historical"],
-  ["advanced", "Advanced"],
+  ["advanced", "Rare & uncommon"],
 ];
+
+function formatDef(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  const cap = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?]$/.test(cap) ? cap : `${cap}.`;
+}
+
+function registerLabel(reg: string): string {
+  return reg === "advanced" ? "rare & uncommon" : reg;
+}
 
 function WordCard({
   w,
@@ -23,53 +34,62 @@ function WordCard({
   w: VocabWord;
   onStatus: (word: string, status: VocabWord["status"]) => void;
 }) {
+  const rows: Array<{ label: string; text: string; quote?: boolean; primary?: boolean }> = [];
+  if (w.definition) rows.push({ label: "Definition", text: formatDef(w.definition), primary: true });
+  if (w.originalPhrase) rows.push({ label: "You said", text: w.originalPhrase, quote: true });
+  if (w.reason) rows.push({ label: "Connection", text: w.reason });
+  if (w.example) rows.push({ label: "Usage example", text: w.example, quote: true });
+  if (w.differences) rows.push({ label: "Nuance", text: w.differences });
+
+  const isSaved = matchesSavedTab(w.status);
+
   return (
     <div className="card">
-      <div className="row-between" style={{ alignItems: "flex-start" }}>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>{w.word}</h2>
-            {w.pos && <span className="tag">{w.pos}</span>}
-            {w.register && <span className="tag tag--accent">{w.register}</span>}
-            {w.practiceCount > 0 && <span className="tag tag--ok">Practiced {w.practiceCount}×</span>}
-          </div>
-          {w.definition && <p style={{ margin: "6px 0 4px" }}>{w.definition}</p>}
-          {w.example && <p className="muted small" style={{ margin: "2px 0" }}>Example: “{w.example}”</p>}
-          {w.originalPhrase && (
-            <p className="faint small" style={{ margin: "4px 0 0" }}>
-              From your speech: “{w.originalPhrase}”
-            </p>
-          )}
-          {w.reason && <p className="small muted" style={{ margin: "4px 0 0" }}>{w.reason}</p>}
-          {w.differences && <p className="small faint" style={{ margin: "4px 0 0" }}>{w.differences}</p>}
-        </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <h2 style={{ margin: 0, fontSize: "16.5px", fontWeight: 600 }}>{w.word}</h2>
+        {w.pos && <span className="tag">{w.pos}</span>}
+        {w.register && <span className="tag tag--accent">{registerLabel(w.register)}</span>}
       </div>
+      {rows.length > 0 && (
+        <div
+          style={{
+            marginTop: 10,
+            paddingTop: 10,
+            borderTop: "1px solid var(--border, rgba(255,255,255,0.08))",
+            display: "grid",
+            gridTemplateColumns: "88px 1fr",
+            gap: "6px 12px",
+            alignItems: "baseline",
+          }}
+        >
+          {rows.map((r) => (
+            <div key={r.label} style={{ display: "contents" }}>
+              <span className="faint small" style={{ fontWeight: 500 }}>{r.label}</span>
+              <span className={r.primary ? "" : "muted small"} style={{ lineHeight: 1.45 }}>
+                {r.quote ? `“${r.text}”` : r.text}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="actions" style={{ marginTop: 12 }}>
-        {w.status !== "saved" && (
+        {!isSaved && (
           <button className="btn btn--primary btn--sm" onClick={() => onStatus(w.word, "saved")}>
             Save
           </button>
         )}
-        {(w.status === "saved" || w.status === "practiced") && (
+        {isSaved ? (
           <button className="btn btn--sm" onClick={() => onStatus(w.word, "practiced")}>
-            Practice (+1)
+            {w.practiceCount ? `Used it again (${w.practiceCount})` : "I used this word"}
+          </button>
+        ) : (
+          <button className="btn btn--sm" onClick={() => onStatus(w.word, "known")}>
+            Already know it
           </button>
         )}
-        {w.status !== "known" && (
-          <button className="btn btn--ghost btn--sm" onClick={() => onStatus(w.word, "known")}>
-            Already know
-          </button>
-        )}
-        {w.status !== "learned" && w.status !== "suggested" && (
-          <button className="btn btn--ghost btn--sm" onClick={() => onStatus(w.word, "learned")}>
-            Mark learned
-          </button>
-        )}
-        {w.status !== "dismissed" && (
-          <button className="btn btn--ghost btn--sm" onClick={() => onStatus(w.word, "dismissed")}>
-            Dismiss
-          </button>
-        )}
+        <button className="btn btn--ghost btn--sm" onClick={() => onStatus(w.word, "dismissed")}>
+          {isSaved ? "Remove" : "Dismiss"}
+        </button>
       </div>
     </div>
   );
@@ -79,8 +99,8 @@ export function Vocabulary() {
   const [tab, setTab] = useState<"discover" | "saved" | "report">("discover");
   const [settingsQ, reloadSettings] = useCore(() => core.getSettings(), []);
   const [wordsQ, reloadWords] = useCore(() => core.vocabList(), []);
-  const [reportQ, reloadReport] = useCore(() => core.vocabReport(), []);
-  const [dictsQ, reloadDicts] = useCore(() => core.vocabDictionaries(), []);
+  const [reportVersion, setReportVersion] = useState(0);
+  const [dictsQ] = useCore(() => core.vocabDictionaries(), []);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -97,8 +117,9 @@ export function Vocabulary() {
       (list) => {
         setBusy(false);
         reloadWords();
-        reloadReport();
-        toast(list.length > 0 ? `Found ${list.length} suggestion(s)` : "No new suggestions yet — dictate more first");
+        setTab("discover");
+        setQuery("");
+        toast(list.length > 0 ? `Ready to explore · ${list.length} ${list.length === 1 ? "word" : "words"}` : "No close matches in the dictations analyzed.");
       },
       (e) => {
         setBusy(false);
@@ -120,7 +141,7 @@ export function Vocabulary() {
         setConfirmDelete(false);
         setQuery("");
         reloadWords();
-        reloadReport();
+        setReportVersion((v) => v + 1);
         toast("Vocabulary profile deleted");
       },
       (e) => toast(errorText(e), "error"),
@@ -132,10 +153,10 @@ export function Vocabulary() {
       <div className="page__head row-between" style={{ alignItems: "flex-end" }}>
         <div>
           <h1>Word Coach</h1>
-          <p className="sub">Vocabulary suggestions and speech habits from your local transcripts.</p>
+          <p className="sub">Explore words from your recent dictations. Each discovery refreshes the suggestions. Save words to keep them.</p>
         </div>
         <div className="actions">
-          <button className="btn btn--primary btn--sm" disabled={busy || s?.vocabPaused} onClick={discover}>
+          <button className="btn btn--primary btn--sm" disabled={busy || !s || s.vocabPaused} onClick={discover}>
             {busy ? "Analyzing…" : "Discover words"}
           </button>
         </div>
@@ -146,7 +167,7 @@ export function Vocabulary() {
           <div className="field">
             <span className="field__label">
               <span>Register</span>
-              <span className="field__hint">Tone and precision level for suggestions</span>
+              <span className="field__hint">Preferred tone or rarity for the next batch</span>
             </span>
             <span className="field__control">
               <Select
@@ -172,23 +193,12 @@ export function Vocabulary() {
           </div>
           <div className="field">
             <span className="field__label">
-              <span>Local word lists</span>
+              <span>Built-in dictionary</span>
               <span className="field__hint">
                 {dictsQ.status === "ok" && dictsQ.data.length > 0
-                  ? `${dictsQ.data.map((d) => `${d.fileName} (${d.entryCount})`).join(", ")}`
-                  : "Using built-in seed. Drop .json or .tsv word lists into the dictionaries folder to expand."}
+                  ? `${dictsQ.data[0].entryCount.toLocaleString()} English words and thesaurus pairs embedded offline`
+                  : "22,000 English words and thesaurus pairs embedded offline"}
               </span>
-            </span>
-            <span className="field__control">
-              <button
-                className="btn btn--ghost btn--sm"
-                onClick={() => core.openDictionaryFolder().catch((e) => toast(errorText(e), "error"))}
-              >
-                Open folder
-              </button>
-              <button className="btn btn--ghost btn--sm" onClick={reloadDicts}>
-                Rescan
-              </button>
             </span>
           </div>
         </div>
@@ -200,7 +210,7 @@ export function Vocabulary() {
             Suggested
           </button>
           <button className={`btn btn--sm ${tab === "saved" ? "btn--primary" : "btn--ghost"}`} onClick={() => setTab("saved")}>
-            Saved & Practice
+            Saved
           </button>
           <button className={`btn btn--sm ${tab === "report" ? "btn--primary" : "btn--ghost"}`} onClick={() => setTab("report")}>
             Speech report
@@ -208,7 +218,7 @@ export function Vocabulary() {
         </div>
         {confirmDelete ? (
           <div className="actions">
-            <button className="btn btn--danger btn--sm" onClick={deleteProfile}>Confirm delete</button>
+            <button className="btn btn--danger btn--sm" disabled={busy} onClick={deleteProfile}>Confirm delete</button>
             <button className="btn btn--ghost btn--sm" onClick={() => setConfirmDelete(false)}>Cancel</button>
           </div>
         ) : (
@@ -242,8 +252,8 @@ export function Vocabulary() {
                 />
                 {filtered.length === 0 ? (
                   <div className="empty">
-                    {tab === "discover"
-                      ? "Click Discover words to scan your local transcripts."
+                    {query.trim() ? "No words match your filter." : tab === "discover"
+                      ? "Discover words to find a fresh batch from your recent dictations. Save any suggestions you want to keep."
                       : "No saved words yet."}
                   </div>
                 ) : (
@@ -255,67 +265,72 @@ export function Vocabulary() {
         </Gate>
       )}
 
-      {tab === "report" && (
-        <Gate q={reportQ}>
-          {(r) => (
-            <>
-              <div className="stats" style={{ marginBottom: 14 }}>
-                <div className="stat">
-                  <div className="stat__value">{r.totalWords}</div>
-                  <div className="stat__label">Words analyzed ({r.transcriptsAnalyzed} clips)</div>
-                </div>
-                <div className="stat">
-                  <div className="stat__value">{r.uniqueWords}</div>
-                  <div className="stat__label">Unique words</div>
-                </div>
-                <div className="stat">
-                  <div className="stat__value">{r.typeTokenRatio.toFixed(2)}</div>
-                  <div className="stat__label">Lexical diversity</div>
-                </div>
-              </div>
-              <p className="faint small" style={{ margin: "0 0 16px" }}>
-                Formula: {r.diversityFormula}. Avg sentence length: {r.avgSentenceWords} words ({r.minSentenceWords}–{r.maxSentenceWords}). Not a measure of intelligence or fluency.
-              </p>
-              <div className="tiles">
-                <div className="tile">
-                  <div className="tile__label">Vague words</div>
-                  {r.vagueWords.length === 0 ? (
-                    <span className="faint small">None flagged</span>
-                  ) : (
-                    <div className="actions" style={{ marginTop: 6 }}>
-                      {r.vagueWords.map((i) => <span key={i.term} className="tag">{i.term} · {i.count}</span>)}
-                    </div>
-                  )}
-                </div>
-                <div className="tile">
-                  <div className="tile__label">Fillers & habits</div>
-                  {r.fillers.length === 0 ? (
-                    <span className="faint small">None flagged</span>
-                  ) : (
-                    <div className="actions" style={{ marginTop: 6 }}>
-                      {r.fillers.map((i) => <span key={i.term} className="tag">{i.term} · {i.count}</span>)}
-                    </div>
-                  )}
-                </div>
-                <div className="tile" style={{ gridColumn: "1 / -1" }}>
-                  <div className="tile__label">Repeated phrases</div>
-                  {r.repeatedPhrases.length === 0 ? (
-                    <span className="faint small">None repeated yet</span>
-                  ) : (
-                    <div className="actions" style={{ marginTop: 6 }}>
-                      {r.repeatedPhrases.map((i) => <span key={i.term} className="tag">{i.term} · {i.count}</span>)}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-        </Gate>
-      )}
+      {tab === "report" && <SpeechReport key={reportVersion} />}
     </div>
   );
 }
 
+function SpeechReport() {
+  const [reportQ] = useCore(() => core.vocabReport(), []);
+  return (
+    <Gate q={reportQ}>
+      {(r) => (
+        <>
+          <div className="stats" style={{ marginBottom: 14 }}>
+            <div className="stat">
+              <div className="stat__value">{r.totalWords}</div>
+              <div className="stat__label">Words analyzed ({r.transcriptsAnalyzed} clips)</div>
+            </div>
+            <div className="stat">
+              <div className="stat__value">{r.uniqueWords}</div>
+              <div className="stat__label">Unique words</div>
+            </div>
+            <div className="stat">
+              <div className="stat__value">{r.typeTokenRatio.toFixed(2)}</div>
+              <div className="stat__label">Lexical diversity</div>
+            </div>
+          </div>
+          <p className="faint small" style={{ margin: "0 0 16px" }}>
+            Formula: {r.diversityFormula}. Avg sentence length: {r.avgSentenceWords} words ({r.minSentenceWords}–{r.maxSentenceWords}). Not a measure of intelligence or fluency.
+          </p>
+          <div className="tiles">
+            <div className="tile">
+              <div className="tile__label">Vague words</div>
+              {r.vagueWords.length === 0 ? (
+                <span className="faint small">None flagged</span>
+              ) : (
+                <div className="actions" style={{ marginTop: 6 }}>
+                  {r.vagueWords.map((i) => <span key={i.term} className="tag">{i.term} · {i.count}</span>)}
+                </div>
+              )}
+            </div>
+            <div className="tile">
+              <div className="tile__label">Fillers & habits</div>
+              {r.fillers.length === 0 ? (
+                <span className="faint small">None flagged</span>
+              ) : (
+                <div className="actions" style={{ marginTop: 6 }}>
+                  {r.fillers.map((i) => <span key={i.term} className="tag">{i.term} · {i.count}</span>)}
+                </div>
+              )}
+            </div>
+            <div className="tile" style={{ gridColumn: "1 / -1" }}>
+              <div className="tile__label">Repeated phrases</div>
+              {r.repeatedPhrases.length === 0 ? (
+                <span className="faint small">None repeated yet</span>
+              ) : (
+                <div className="actions" style={{ marginTop: 6 }}>
+                  {r.repeatedPhrases.map((i) => <span key={i.term} className="tag">{i.term} · {i.count}</span>)}
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </Gate>
+  );
+}
+
 function matchesSavedTab(status: VocabWord["status"]): boolean {
-  return status === "saved" || status === "practiced" || status === "learned" || status === "known";
+  return status === "saved" || status === "practiced";
 }

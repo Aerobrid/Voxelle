@@ -537,9 +537,12 @@ pub async fn translate_text(
 }
 
 #[tauri::command]
-pub fn vocab_report(state: State<AppState>) -> Result<crate::vocab::SpeechCoachReport, String> {
-    let entries = state.store.list_history_for_vocab().map_err(|e| e.to_string())?;
-    Ok(crate::vocab::analyze_history(&entries))
+pub async fn vocab_report(state: State<'_, AppState>) -> Result<crate::vocab::SpeechCoachReport, String> {
+    let store = state.store.clone();
+    blocking(move || {
+        let entries = store.list_history_for_vocab().map_err(|e| e.to_string())?;
+        Ok(crate::vocab::analyze_history(&entries))
+    }).await
 }
 
 #[tauri::command]
@@ -600,9 +603,8 @@ pub fn vocab_delete_profile(state: State<AppState>) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub fn vocab_dictionaries(state: State<AppState>) -> Vec<crate::vocab::DictionaryFile> {
-    let dict_dir = state.model_dir().join("dictionaries");
-    crate::vocab::Lexicon::load(Some(&dict_dir)).files
+pub async fn vocab_dictionaries() -> Result<Vec<crate::vocab::DictionaryFile>, String> {
+    blocking(|| Ok(crate::vocab::Lexicon::load(None).files)).await
 }
 
 #[tauri::command]

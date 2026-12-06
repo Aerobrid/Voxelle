@@ -319,6 +319,34 @@ impl Store {
         Ok(())
     }
 
+    /// Publish one ranked discovery batch atomically. A concurrent save, dismissal or
+    /// profile reset takes precedence over the snapshot used during model inference.
+    pub fn replace_vocab_suggestions(&self, words: Vec<VocabWord>, reset_at: Option<&str>) -> R<Vec<VocabWord>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let current: Option<String> = tx.query_row(
+            "SELECT value FROM kv_meta WHERE key = 'vocab_reset_at'", [], |r| r.get(0)
+        ).optional()?;
+        if current.as_deref() != reset_at { return Ok(Vec::new()); }
+        tx.execute("DELETE FROM vocab_words WHERE status = 'suggested'", [])?;
+        let mut added = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO vocab_words (word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'suggested', 0, ?10
+                 WHERE NOT EXISTS (SELECT 1 FROM vocab_words WHERE word = ?1 COLLATE NOCASE)"
+            )?;
+            for w in words {
+                if stmt.execute(params![w.word, w.lemma, w.pos, w.definition, w.register, w.example,
+                    w.original_phrase, w.reason, w.differences, w.updated_at])? > 0 {
+                    added.push(w);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
     pub fn set_vocab_status(&self, word: &str, status: &str, increment_practice: bool) -> R<bool> {
         let now = chrono::Utc::now().to_rfc3339();
         let n = if increment_practice {
@@ -356,14 +384,14 @@ impl Store {
         if let Some(st) = status_filter {
             let mut stmt = conn.prepare(
                 "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
-                 FROM vocab_words WHERE status = ?1 ORDER BY updated_at DESC",
+                 FROM vocab_words WHERE status = ?1 ORDER BY updated_at DESC, rowid",
             )?;
             let rows = stmt.query_map(params![st], map_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         } else {
             let mut stmt = conn.prepare(
                 "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
-                 FROM vocab_words ORDER BY updated_at DESC",
+                 FROM vocab_words ORDER BY updated_at DESC, rowid",
             )?;
             let rows = stmt.query_map([], map_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
@@ -428,13 +456,15 @@ impl Store {
 
     pub fn delete_vocab_profile(&self) -> R<usize> {
         let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute("DELETE FROM vocab_words", [])?;
-        conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = tx.execute("DELETE FROM vocab_words", [])?;
+        tx.execute(
             "INSERT INTO kv_meta (key, value) VALUES ('vocab_reset_at', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![now],
         )?;
+        tx.commit()?;
         conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(n)
     }
@@ -442,19 +472,35 @@ impl Store {
     /// History entries eligible for Word Coach analysis (excludes transcripts prior to the last
     /// profile reset, without touching the user's History).
     pub fn list_history_for_vocab(&self) -> R<Vec<HistoryEntry>> {
+        self.recent_history_for_vocab(usize::MAX)
+    }
+
+    pub fn recent_history_for_vocab(&self, limit: usize) -> R<Vec<HistoryEntry>> {
         let reset_at = self.get_meta("vocab_reset_at")?;
-        let entries = self.list_history()?;
-        let Some(cutoff) = reset_at else {
-            return Ok(entries);
-        };
-        let cutoff_dt = chrono::DateTime::parse_from_rfc3339(&cutoff).ok();
-        Ok(entries
-            .into_iter()
-            .filter(|e| match (chrono::DateTime::parse_from_rfc3339(&e.created_at).ok(), cutoff_dt) {
-                (Some(ts), Some(cut)) => ts > cut,
-                _ => e.created_at > cutoff,
-            })
-            .collect())
+        let cutoff = reset_at.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, raw_transcript, duration_ms, language
+             FROM history ORDER BY created_at DESC, rowid DESC"
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut entries = Vec::new();
+        while entries.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let created_at: String = row.get(1)?;
+            if let Some(reset) = &reset_at {
+                let after_reset = match (chrono::DateTime::parse_from_rfc3339(&created_at), cutoff) {
+                    (Ok(ts), Some(cut)) => ts > cut,
+                    _ => &created_at > reset,
+                };
+                if !after_reset { continue; }
+            }
+            entries.push(HistoryEntry {
+                id: row.get(0)?, created_at, raw_transcript: row.get(2)?, edited_text: None,
+                duration_ms: row.get::<_, i64>(3)? as u64, language: row.get(4)?,
+            });
+        }
+        Ok(entries)
     }
 
     // ---- P4/P5 policy audit log & metadata ----

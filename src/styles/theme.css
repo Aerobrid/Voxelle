@@ -1574,14 +1574,45 @@ details.details[open] summary::before {
 
 /* ---------- misc ---------- */
 
-.main::-webkit-scrollbar {
-  width: 10px;
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
 }
 
-.main::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
-  border: 3px solid var(--bg);
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+textarea::-webkit-resizer {
+  background: linear-gradient(
+    135deg,
+    transparent 52%,
+    rgba(255, 255, 255, 0.2) 52%,
+    rgba(255, 255, 255, 0.2) 60%,
+    transparent 60%,
+    transparent 72%,
+    rgba(255, 255, 255, 0.2) 72%,
+    rgba(255, 255, 255, 0.2) 80%,
+    transparent 80%
+  );
+  border-bottom-right-radius: var(--r-control);
 }
 
 @media (prefers-reduced-motion: reduce) {
