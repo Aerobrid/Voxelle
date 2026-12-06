@@ -2,7 +2,13 @@ import { useEffect } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { useAppStore } from "./state/store";
-import { onCleanupResult, onDictationResult, onSessionUpdate, onTranslationResult } from "./ipc/bridge";
+import {
+  onAssistantVoicePrompt,
+  onCleanupResult,
+  onDictationResult,
+  onSessionUpdate,
+  onTranslationResult,
+} from "./ipc/bridge";
 import { Dashboard } from "./sections/Dashboard";
 import { History } from "./sections/History";
 import { ModelManager } from "./sections/ModelManager";
@@ -22,6 +28,7 @@ export default function App() {
   const applyCleanupEdit = useAppStore((s) => s.applyCleanupEdit);
   const setLastTranslation = useAppStore((s) => s.setLastTranslation);
   const setTranslationSource = useAppStore((s) => s.setTranslationSource);
+  const receiveVoicePrompt = useAppStore((s) => s.receiveVoicePrompt);
 
   useEffect(() => {
     // Subscribing is async: if cleanup runs first (React StrictMode mounts twice), unsubscribe as
@@ -36,11 +43,13 @@ export default function App() {
       setLastTranslation(res);
       setTranslationSource(res.sourceText);
     }).then(keep);
+    // Listened for here, not on the Assistant page, so a prompt spoken from any page is not lost.
+    onAssistantVoicePrompt(receiveVoicePrompt).then(keep);
     return () => {
       disposed = true;
       unsubs.forEach((u) => u());
     };
-  }, [setSnapshot, setLastResult, applyCleanupEdit, setLastTranslation, setTranslationSource]);
+  }, [setSnapshot, setLastResult, applyCleanupEdit, setLastTranslation, setTranslationSource, receiveVoicePrompt]);
 
   return (
     <div className="app">

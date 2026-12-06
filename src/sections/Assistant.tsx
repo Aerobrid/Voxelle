@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { core, onAssistantVoicePrompt } from "../ipc/bridge";
+import { core } from "../ipc/bridge";
 import type { AssistantReply, AuditRecord, McpStatus, Settings } from "../ipc/types";
 import { canStart, canStop } from "../ipc/transitions";
 import { errorText, useCore } from "../state/useCore";
@@ -52,23 +52,14 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
   const runPromptRef = useRef(runPrompt);
   runPromptRef.current = runPrompt;
 
+  const pendingVoicePromptId = useAppStore((st) => st.pendingVoicePrompt?.id);
   useEffect(() => {
-    let disposed = false;
-    let unsub: (() => void) | undefined;
-    onAssistantVoicePrompt((spoken) => {
-      if (!disposed) {
-        setPrompt(spoken);
-        runPromptRef.current(spoken, null);
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unsub = fn;
-    });
-    return () => {
-      disposed = true;
-      unsub?.();
-    };
-  }, []);
+    const spoken = useAppStore.getState().takeVoicePrompt();
+    if (spoken) {
+      setPrompt(spoken);
+      runPromptRef.current(spoken, null);
+    }
+  }, [pendingVoicePromptId]);
 
   const save = (patch: Partial<Settings>) =>
     core.updateSettings(patch).then(setS, (e) => toast(errorText(e), "error"));

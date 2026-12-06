@@ -94,21 +94,33 @@ pub fn start_mode(app: &AppHandle, mode: crate::app_state::SessionMode) -> Resul
     let st = state(app);
     let device = st.settings.lock().unwrap().input_device_id.clone();
 
-    // Hold the session lock across mic open so a racing stop/toggle sees a consistent state.
-    let mut session = st.session.lock().unwrap();
-    session.apply(Event::Start).map_err(|e| e.to_string())?;
-    *st.session_mode.lock().unwrap() = mode;
-    let generation = session.generation();
-    st.asr_cancel.reset();
+    let generation = {
+        let mut session = st.session.lock().unwrap();
+        session.apply(Event::Start).map_err(|e| e.to_string())?;
+        *st.session_mode.lock().unwrap() = mode;
+        st.asr_cancel.reset();
+        session.generation()
+    };
 
+    // The mic opens without the session lock: a slow device must not block Cancel or the UI.
+    // Never wait for `session` while holding `audio` (cancel takes them in the other order).
     let was_open = st.audio.lock().unwrap().is_open();
     let opened = st.audio.lock().unwrap().start(device.as_deref());
+
+    let mut session = st.session.lock().unwrap();
+    // Cancelled, stopped or superseded while the mic was opening: those paths own the mic now.
+    let still_ours = session.generation() == generation && session.state() == SessionState::Recording;
     if let Err(e) = opened {
-        st.audio.lock().unwrap().abort(); // release the mic on failure
-        let _ = session.apply(Event::DeviceError);
-        session.set_message(e.to_string());
-        emit(app, &session.snapshot());
+        if still_ours {
+            st.audio.lock().unwrap().abort(); // release the mic on failure
+            let _ = session.apply(Event::DeviceError);
+            session.set_message(e.to_string());
+            emit(app, &session.snapshot());
+        }
         return Err(e.to_string());
+    }
+    if !still_ours {
+        return Ok(());
     }
     let start_latency_ms = requested.elapsed().as_millis() as u64;
     emit(app, &session.snapshot());

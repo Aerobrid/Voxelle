@@ -144,7 +144,13 @@ pub fn download_file_verified(
     let part = dest.with_extension("part");
     let _ = std::fs::remove_file(&part);
 
-    let res = stream_https_to_file(&validated.url, &part, max_bytes, cancel, on_progress);
+    // WinHTTP follows redirects itself; the URL it ended up at must pass the same allowlist.
+    let check_final = |final_url: &str| {
+        guard_url(offline_mode, final_url, false, MODEL_DOWNLOAD_HOSTS, false)
+            .map(|_| ())
+            .map_err(|e| NetError::Request(format!("download was redirected to a host that is not allowed ({e})")))
+    };
+    let res = stream_https_to_file(&validated.url, &part, max_bytes, cancel, &check_final, on_progress);
     let (written, sha_hex) = match res {
         Ok(v) => v,
         Err(e) => {
@@ -184,13 +190,14 @@ fn stream_https_to_file(
     part_path: &Path,
     max_bytes: u64,
     cancel: &AtomicBool,
+    check_final_url: &dyn Fn(&str) -> Result<(), NetError>,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(u64, String), NetError> {
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH,
+        WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_URL, WINHTTP_QUERY_CONTENT_LENGTH,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
 
@@ -252,6 +259,13 @@ fn stream_https_to_file(
             .map_err(|e| NetError::Request(format!("WinHttpSendRequest: {e}")))?;
         WinHttpReceiveResponse(h_req.0, std::ptr::null_mut())
             .map_err(|e| NetError::Request(format!("WinHttpReceiveResponse: {e}")))?;
+
+        let mut url_buf = vec![0u16; 4096];
+        let mut url_len = (url_buf.len() * 2) as u32;
+        WinHttpQueryOption(h_req.0, WINHTTP_OPTION_URL, Some(url_buf.as_mut_ptr().cast()), &mut url_len)
+            .map_err(|e| NetError::Request(format!("could not read the final download URL: {e}")))?;
+        let final_url = String::from_utf16_lossy(&url_buf[..(url_len as usize / 2).min(url_buf.len())]);
+        check_final_url(final_url.trim_end_matches('\0'))?;
 
         let mut status: u32 = 0;
         let mut status_len = std::mem::size_of::<u32>() as u32;
@@ -331,6 +345,7 @@ fn stream_https_to_file(
     _part_path: &Path,
     _max_bytes: u64,
     _cancel: &AtomicBool,
+    _check_final_url: &dyn Fn(&str) -> Result<(), NetError>,
     _on_progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(u64, String), NetError> {
     Err(NetError::Request(
@@ -348,6 +363,21 @@ mod tests {
             guard_egress(true, "huggingface.co", &["huggingface.co"]),
             Err(NetError::OfflineBlocked)
         );
+    }
+
+    #[test]
+    fn model_download_redirect_targets_are_allowlisted() {
+        for ok in [
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+            "https://cdn-lfs.huggingface.co/repos/x/y",
+            "https://cdn-lfs-us-1.hf.co/repos/x/y",
+            "https://cas-bridge.xethub.hf.co/xet-bridge-us/x",
+        ] {
+            assert!(guard_url(false, ok, false, MODEL_DOWNLOAD_HOSTS, false).is_ok(), "{ok}");
+        }
+        for bad in ["https://evil.test/ggml-base.bin", "http://cdn-lfs.huggingface.co/x", "https://huggingface.co.evil.test/x"] {
+            assert!(guard_url(false, bad, false, MODEL_DOWNLOAD_HOSTS, false).is_err(), "{bad}");
+        }
     }
 
     #[test]

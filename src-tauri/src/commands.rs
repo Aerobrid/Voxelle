@@ -44,12 +44,37 @@ pub fn get_settings(state: State<AppState>) -> Settings {
     state.settings.lock().unwrap().clone()
 }
 
+/// Values the core acts on; anything else would be saved and then silently ignored.
+const VOCAB_REGISTERS: &[&str] = &["any", "everyday", "academic", "literary", "technical", "historical", "advanced"];
+
+fn validate_patch_values(patch: &serde_json::Value) -> Result<(), String> {
+    if let Some(mode) = patch.get("aiCleanupMode") {
+        let mode = mode.as_str().ok_or("aiCleanupMode must be a string")?;
+        if mode != "off" {
+            crate::llm::CleanupAction::parse(mode)?;
+        }
+    }
+    if let Some(reg) = patch.get("vocabRegister") {
+        let reg = reg.as_str().ok_or("vocabRegister must be a string")?;
+        if !VOCAB_REGISTERS.contains(&reg) {
+            return Err(format!("unknown Word Coach style: {reg}"));
+        }
+    }
+    Ok(())
+}
+
+/// Off the UI thread: it writes SQLite and may wait on the audio lock.
 #[tauri::command]
-pub fn update_settings(
-    app: AppHandle,
-    state: State<AppState>,
-    patch: serde_json::Value,
-) -> Result<Settings, String> {
+pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result<Settings, String> {
+    blocking(move || {
+        use tauri::Manager;
+        apply_settings_patch(&app, &app.state::<AppState>(), patch)
+    })
+    .await
+}
+
+fn apply_settings_patch(app: &AppHandle, state: &AppState, patch: serde_json::Value) -> Result<Settings, String> {
+    validate_patch_values(&patch)?;
     let mut settings = state.settings.lock().unwrap();
     let mut current = serde_json::to_value(&*settings).map_err(|e| e.to_string())?;
     if let (Some(obj), Some(p)) = (current.as_object_mut(), patch.as_object()) {
@@ -81,7 +106,7 @@ pub fn update_settings(
     }
     state.audio.lock().unwrap().set_keep_open(keep_mic);
     if reload_model {
-        crate::dictation::preload_selected_model(&app);
+        crate::dictation::preload_selected_model(app);
     }
     Ok(merged)
 }
@@ -92,8 +117,17 @@ pub fn list_models(state: State<AppState>) -> Vec<ModelInfo> {
     models::describe(&state.model_dir(), selected.as_deref(), &|id| state.facts(id))
 }
 
+/// Off the UI thread: it checks the model folder and writes SQLite.
 #[tauri::command]
-pub fn select_model(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+pub async fn select_model(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(move || {
+        use tauri::Manager;
+        select_model_blocking(&app, &app.state::<AppState>(), id)
+    })
+    .await
+}
+
+fn select_model_blocking(app: &AppHandle, state: &AppState, id: String) -> Result<(), String> {
     match catalog_entry(&id) {
         Some(entry) if !models::is_installed(&state.model_dir(), entry) => {
             return Err(format!("{} is not installed", entry.name))
@@ -109,7 +143,7 @@ pub fn select_model(app: AppHandle, state: State<AppState>, id: String) -> Resul
         state.save_settings(&next)?;
         *s = next;
     }
-    crate::dictation::preload_selected_model(&app);
+    crate::dictation::preload_selected_model(app);
     Ok(())
 }
 
@@ -845,7 +879,16 @@ pub fn mcp_status(state: State<AppState>) -> crate::mcp::McpStatus {
 }
 
 #[tauri::command]
-pub fn mcp_start_http(state: State<AppState>, port: Option<u16>) -> Result<crate::mcp::McpStatus, String> {
+pub async fn mcp_start_http(app: AppHandle, port: Option<u16>) -> Result<crate::mcp::McpStatus, String> {
+    // Off the UI thread: binds a socket and joins the previous server thread.
+    blocking(move || {
+        use tauri::Manager;
+        mcp_start_http_blocking(&app.state::<AppState>(), port)
+    })
+    .await
+}
+
+fn mcp_start_http_blocking(state: &AppState, port: Option<u16>) -> Result<crate::mcp::McpStatus, String> {
     let mut settings = {
         let s = state.settings.lock().unwrap().clone();
         s
@@ -860,7 +903,8 @@ pub fn mcp_start_http(state: State<AppState>, port: Option<u16>) -> Result<crate
     if target_port < 1024 {
         return Err("MCP HTTP port must be 1024 or higher (unprivileged port)".into());
     }
-    if let Some(mut prev) = state.mcp_http.lock().unwrap().take() {
+    let prev = state.mcp_http.lock().unwrap().take();
+    if let Some(mut prev) = prev {
         prev.stop();
     }
     let handle = crate::mcp::start_http(
@@ -874,25 +918,36 @@ pub fn mcp_start_http(state: State<AppState>, port: Option<u16>) -> Result<crate
     state.save_settings(&settings)?;
     *state.settings.lock().unwrap() = settings;
     *state.mcp_http.lock().unwrap() = Some(handle);
-    Ok(build_mcp_status(&state))
+    Ok(build_mcp_status(state))
 }
 
 #[tauri::command]
-pub fn mcp_stop_http(state: State<AppState>) -> Result<crate::mcp::McpStatus, String> {
-    if let Some(mut prev) = state.mcp_http.lock().unwrap().take() {
-        prev.stop();
-    }
-    let mut settings = state.settings.lock().unwrap().clone();
-    settings.mcp_http_enabled = false;
-    state.save_settings(&settings)?;
-    *state.settings.lock().unwrap() = settings;
-    Ok(build_mcp_status(&state))
+pub async fn mcp_stop_http(app: AppHandle) -> Result<crate::mcp::McpStatus, String> {
+    blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let prev = state.mcp_http.lock().unwrap().take();
+        if let Some(mut prev) = prev {
+            prev.stop();
+        }
+        let mut settings = state.settings.lock().unwrap().clone();
+        settings.mcp_http_enabled = false;
+        state.save_settings(&settings)?;
+        *state.settings.lock().unwrap() = settings;
+        Ok(build_mcp_status(&state))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn mcp_regenerate_token(state: State<AppState>) -> Result<crate::mcp::McpStatus, String> {
-    crate::mcp::regenerate_token(&state.store)?;
-    Ok(build_mcp_status(&state))
+pub async fn mcp_regenerate_token(app: AppHandle) -> Result<crate::mcp::McpStatus, String> {
+    blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        crate::mcp::regenerate_token(&state.store)?;
+        Ok(build_mcp_status(&state))
+    })
+    .await
 }
 
 
@@ -950,4 +1005,24 @@ pub fn delete_dictionary_entry(state: State<AppState>, id: String) -> Result<boo
         .store
         .delete_dictionary_entry(&id)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn settings_patch_rejects_values_the_core_would_ignore() {
+        for ok in ["off", "light", "full", "concise", "professional", "casual"] {
+            assert!(validate_patch_values(&json!({ "aiCleanupMode": ok })).is_ok(), "{ok}");
+        }
+        for reg in VOCAB_REGISTERS {
+            assert!(validate_patch_values(&json!({ "vocabRegister": reg })).is_ok(), "{reg}");
+        }
+        assert!(validate_patch_values(&json!({ "aiCleanupMode": "polish" })).is_err());
+        assert!(validate_patch_values(&json!({ "aiCleanupMode": 1 })).is_err());
+        assert!(validate_patch_values(&json!({ "vocabRegister": "poetic" })).is_err());
+        assert!(validate_patch_values(&json!({ "language": "en" })).is_ok());
+    }
 }

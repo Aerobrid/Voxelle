@@ -68,6 +68,12 @@ which ships with GPU drivers; we do not redistribute it. Shaders are compiled at
 Fonts are bundled locally, never fetched from a CDN at runtime (offline-by-default; no network in the
 core loop).
 
+## Bundled data
+| Data | Use | License | Status |
+|---|---|---|---|
+| WordNet 3.0 (Princeton University), derived into `src-tauri/src/vocab/builtin_lexicon.tsv.gz` | Word Coach definitions, examples, parts of speech (offline thesaurus) | WordNet 3.0 license: permissive (use, copy, modify, distribute, commercial OK); copyright notice + disclaimer must accompany all copies; no use of Princeton's name in advertising | compatible with Apache-2.0. License verified 2026-12-06 from wordnet.princeton.edu; full text in `NOTICE`, which must ship with builds |
+| wordfreq 3.1.1 subset, `src-tauri/src/vocab/uncommon-en.txt` | Rarity index for the "advanced" Word Coach style | CC BY-SA 4.0 (derived data) | attribution in `NOTICE`; share-alike applies to this data file only, not the app code |
+
 ## Models (never committed; downloaded only with consent + checksum)
 | Model | Purpose | License | Status |
 |---|---|---|---|

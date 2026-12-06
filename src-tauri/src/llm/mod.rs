@@ -16,7 +16,7 @@ const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const LLM_READ_TIMEOUT: Duration = Duration::from_secs(180);
 /// Whole-request ceiling: the read timeout resets on every streamed chunk, so a model stuck in a
 /// repetition loop would otherwise stream forever (security.md §2 runtime caps).
-const LLM_TOTAL_TIMEOUT: Duration = Duration::from_secs(360);
+const LLM_TOTAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Output caps (security.md §2): tokens requested from the server, and bytes we accept.
 const LLM_MAX_TOKENS: u32 = 4096;
 const LLM_MAX_OUTPUT_BYTES: usize = 64 * 1024;

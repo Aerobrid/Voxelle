@@ -310,3 +310,13 @@ Append-only record of non-obvious choices. Format: date — decision — why —
 - Test fixtures used the reference app's product name as a sample dictionary term. Replaced with
   a neutral name. Earlier commit messages still contain it; rewriting published history was left
   to the owner.
+- Follow-up (same day): the owner chose to leave that name in git history; history is not rewritten.
+- The LLM whole-request timeout is 15 minutes, not the 6 minutes the audit first set. Slow local
+  models on modest GPUs legitimately take minutes, which is why commit e074470 lengthened the
+  timeouts; the 180 s gap-between-chunks timeout still catches a stalled server.
+- `update_settings` rejects unknown `aiCleanupMode` and `vocabRegister` values. Every value the UI
+  sends (including the Home rewrite styles) is accepted, so this only blocks bad hand-edits or
+  buggy callers that would otherwise silently disable clean-up or Word Coach.
+- Model-download redirects are allowed but the final URL must pass the same allowlist as the
+  first one. Forbidden file names match whole path components (exact or name prefix), not
+  substrings.

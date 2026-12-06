@@ -388,7 +388,7 @@ Orders that occur (A → B means B is acquired while A is held):
 | Order | Where |
 |---|---|
 | `session` → `session_mode` | `dictation::start_mode` |
-| `session` → `audio` | `start_mode` (mic open happens with the session lock held), `cancel`, the level monitor |
+| `session` → `audio` | `cancel`, the level monitor. `start_mode` opens the mic without the session lock, then re-locks and drops the recording if a stop or cancel changed the generation meanwhile. |
 | `asr` → `settings` (via `model_dir`) | `ensure_model_loaded`, `update_facts`, and therefore `stop`, `preload_selected_model`, `benchmark_models` |
 | `asr` → `model_facts` → (released) → `settings` → store connection | `update_facts` called while `asr` is held |
 | `settings` → store connection | `update_settings`, `select_model`, `remove_model`, `select_default_model` (save while holding settings) |
@@ -935,7 +935,7 @@ Invariant: `history.raw_transcript` cannot be updated. A database trigger aborts
 | `CleanupAction` | `Light` (`"light"` or `"cleanup"`), `Full`, `Concise`, `Professional`, `Casual`; `parse`. |
 | `LlmProvider` trait | `is_local()`, `complete(system, user, cancel)`. No tool interface exists on this trait. |
 | `HttpLlmProvider::new(cfg)`, `health_check()` | Health uses `/api/tags` (Ollama) or `/v1/models` (OpenAI-compatible). |
-| `complete` | Ollama `/api/chat` with streaming NDJSON, or OpenAI-compatible `/v1/chat/completions` without streaming. Limits and guards: `no_proxy`, redirects disabled, connect timeout 5 s, read timeout 180 s, whole-request timeout 360 s, 4096 tokens requested (`num_predict` / `max_tokens`), 64 KB output cap. A reply cut off at the length limit, or an Ollama stream that ends without `done`, is an error rather than a partial answer. Polls cancellation every 35 ms and strips `<think>` blocks (an unclosed one drops the rest). |
+| `complete` | Ollama `/api/chat` with streaming NDJSON, or OpenAI-compatible `/v1/chat/completions` without streaming. Limits and guards: `no_proxy`, redirects disabled, connect timeout 5 s, read timeout 180 s, whole-request timeout 15 min, 4096 tokens requested (`num_predict` / `max_tokens`), 64 KB output cap. A reply cut off at the length limit, or an Ollama stream that ends without `done`, is an error rather than a partial answer. Polls cancellation every 35 ms and strips `<think>` blocks (an unclosed one drops the rest). |
 | `cleanup_system_prompt(action, custom)`, `run_cleanup(provider, action, text, custom, cancel)` | The transcript is wrapped in `<transcript>` tags. |
 | `cleanup_history_entry(store, provider, id, text, action, custom, cancel)` | Runs cleanup and writes only `edited_text`. |
 
@@ -977,7 +977,7 @@ those two values was not confirmed and they may behave like `any`.
 | `tool_risk(name)` | Read: `search_transcripts`, `get_transcript`, `search_vocabulary`, `get_word_details`, `get_speech_coach_summary`, `list_approved_folders`, `read_approved_file`. Write: `save_vocabulary_word`. Every other name: `None` (denied). |
 | `hash_args(tool, args)` | SHA-256 of `tool + "\n" + JSON(args)`. |
 | `authorize(store, tool, args, allow_auto_writes, approval_token)` | Logs every decision to `policy_audit_log`. A supplied token must match (single use, not expired, same tool and argument hash) or the call is denied. Read is allowed. Write is allowed when `allow_auto_writes`; otherwise `NeedsApproval` with a fresh token. Unknown tools are denied. |
-| `is_forbidden_path(path, forbidden_roots)` | Refuses paths containing `.ssh`, `.gnupg`, `.aws`, `id_rsa`, `id_ed25519`, `voxelle.db` (and `-wal`, `-shm`), `.env`, `settings.local.json` (substring match), or inside a forbidden root. |
+| `is_forbidden_path(path, forbidden_roots)` | Refuses paths containing `.ssh`, `.gnupg`, `.aws`, `id_rsa`, `id_ed25519`, `voxelle.db` (and `-wal`, `-shm`), `.env`, `settings.local.json` as whole path components (the `.env`, key and database names also as name prefixes), or inside a forbidden root. |
 | `resolve_approved_path(requested, approved, forbidden_roots)` | Runs these checks in order: (1) lexical normalization, which rejects relative paths, `\\.\` and `\\?\` prefixes, `:` inside components (alternate data streams), and `..` above the root; (2) a lexical containment check against the approved roots before any filesystem access, so UNC or device paths never cause I/O; (3) canonicalization; (4) the forbidden check; (5) a re-check of containment against the canonical approved root (directory, or exact file); (6) a regular-file check. Steps 1 to 5 return one shared message, so missing and outside files look the same; step 6 has its own message. |
 | `validate_approved_entry(path, forbidden_roots)` | Validates a folder or file before it is added to `approved_folders`. |
 | `cap_output(text)` | Truncates tool output to `MAX_TOOL_OUTPUT_BYTES`. |
@@ -1115,9 +1115,9 @@ All 54 commands registered in `generate_handler!`, in registration order. The Ru
 | `stop_dictation` | `stopDictation` | none | `DictationResult` | async |
 | `cancel_dictation` | `cancelDictation` | none | `void` | async |
 | `get_settings` | `getSettings` | none | `Settings` | sync |
-| `update_settings` | `updateSettings` | `patch: Partial<Settings>` | `Settings` | sync |
+| `update_settings` | `updateSettings` | `patch: Partial<Settings>` | `Settings` | async |
 | `list_models` | `listModels` | none | `ModelInfo[]` | sync |
-| `select_model` | `selectModel` | `id` | `void` | sync |
+| `select_model` | `selectModel` | `id` | `void` | async |
 | `verify_model` | `verifyModel` | `id` | `boolean` | async |
 | `asr_capabilities` | `asrCapabilities` | none | `AsrCapabilities` | async |
 | `get_history` | `getHistory` | none | `HistoryEntry[]` | sync |
@@ -1155,9 +1155,9 @@ All 54 commands registered in `generate_handler!`, in registration order. The Ru
 | `pick_approved_paths` | `pickApprovedPaths` | `folders: boolean` | `string[]` | async |
 | `list_audit_log` | `listAuditLog` | none | `AuditRecord[]` (latest 50) | sync |
 | `mcp_status` | `mcpStatus` | none | `McpStatus` | sync |
-| `mcp_start_http` | `mcpStartHttp` | `port: number \| null` | `McpStatus` | sync |
-| `mcp_stop_http` | `mcpStopHttp` | none | `McpStatus` | sync |
-| `mcp_regenerate_token` | `mcpRegenerateToken` | none | `McpStatus` | sync |
+| `mcp_start_http` | `mcpStartHttp` | `port: number \| null` | `McpStatus` | async |
+| `mcp_stop_http` | `mcpStopHttp` | none | `McpStatus` | async |
+| `mcp_regenerate_token` | `mcpRegenerateToken` | none | `McpStatus` | async |
 | `list_snippets` | `listSnippets` | none | `Snippet[]` | sync |
 | `upsert_snippet` | `upsertSnippet` | `id: string \| null`, `trigger`, `expansion`, `enabled` | `Snippet` | sync |
 | `delete_snippet` | `deleteSnippet` | `id` | `boolean` | sync |
@@ -1175,7 +1175,7 @@ Wrappers that exist in `bridge.ts` but are not called by any component at the ti
 | `session_update` | `SessionSnapshot` | `dictation::emit` (every state, level, and message change) | `onSessionUpdate` | `App.tsx` (`setSnapshot`); `overlay/Overlay.tsx` |
 | `dictation_result` | `DictationResult` | end of `dictation::stop` (Dictation and Translate modes; not Assistant) | `onDictationResult` | `App.tsx` (`setLastResult`) |
 | `translation_result` | `TranslationOutput` | `dictation::stop` in Translate mode | `onTranslationResult` | `App.tsx` (`setLastTranslation`, `setTranslationSource`) |
-| `assistant_voice_prompt` | `{ prompt: string }` | `dictation::stop` in Assistant mode | `onAssistantVoicePrompt` | `sections/Assistant.tsx` (fills the prompt and runs it) |
+| `assistant_voice_prompt` | `{ prompt: string }` | `dictation::stop` in Assistant mode | `onAssistantVoicePrompt` | `App.tsx` stores it as `pendingVoicePrompt` and switches to the Assistant section; `sections/Assistant.tsx` takes it and runs it (so a prompt arriving while another page is open is not lost) |
 | `audio_devices_changed` | none (`()`) | `lib.rs` setup via `audio::watch_device_changes` | `onAudioDevicesChanged` | `sections/Settings.tsx` (reloads the device list) |
 | `model_download_progress` | `DownloadProgress { id, downloadedBytes, totalBytes }` | `commands::download_model` | `onModelDownloadProgress` | `sections/ModelManager.tsx` |
 | `shortcut_capture` | `ShortcutCaptureUpdate` (`kind`: `progress`, `done`, `rejected`, `ended`, `dismissed`) | `hotkeys::begin_capture` emitter thread and idle watch | `onShortcutCapture` | `components/ShortcutRecorder.tsx` |
@@ -1268,7 +1268,8 @@ row is loaded. The TypeScript mirror is `Settings` in `src/ipc/types.ts`.
 | `mcp_http_port` / `mcpHttpPort` | `3847` | HTTP MCP port. | Assistant |
 | `mcp_allow_writes` / `mcpAllowWrites` | `false` | Allow `save_vocabulary_word` over MCP. | Assistant |
 
-`update_settings` accepts any of these keys. It validates shortcut fields, but it does not
+`update_settings` accepts any of these keys. It validates shortcut fields and the
+`aiCleanupMode` / `vocabRegister` values, but it does not
 validate `approved_folders` entries. The UI validates paths before adding them, and tools
 re-validate every path at use time through `resolve_approved_path`.
 
@@ -1447,10 +1448,10 @@ policy; differences are called out.
   `false` too, but that path is loopback-only regardless. There is no UI control for offline mode.
   `docs/feature-status.md` and `docs/decisions.md` record the download behavior as a known,
   deliberate choice (consent is the opt-in).
-- **Download redirects are not re-validated.** WinHTTP follows redirects itself (the code says so
-  in `stream_https_to_file`), and redirect targets are not passed back through `guard_url`; only
-  the final status is checked. The allowlist includes a Hugging Face storage host, which suggests
-  redirects are expected. The SHA-256 check still protects integrity.
+- **Download redirects are re-validated.** WinHTTP follows redirects itself; after the response
+  arrives, `stream_https_to_file` reads the final URL (`WINHTTP_OPTION_URL`) and passes it back
+  through `guard_url` with the model-download allowlist, so a redirect to an unlisted host fails
+  before any bytes are written. The SHA-256 check still protects integrity.
 - **No telemetry.** No code sends telemetry, and no analytics libraries are present.
 
 ### 9.4 LLM use
@@ -1458,7 +1459,7 @@ policy; differences are called out.
 - Cleanup, translation, and Word Coach examples call `LlmProvider::complete` with a system and a
   user message only. The trait has no tool interface, so these calls cannot use tools.
 - Transcripts are wrapped in tags (`<transcript>`) and treated as content.
-- Replies are capped (4096 tokens requested, 64 KB accepted, 360 s total). Truncated or
+- Replies are capped (4096 tokens requested, 64 KB accepted, 15 minutes total). Truncated or
   unfinished replies are rejected rather than inserted.
 - `<think>` blocks are stripped from replies.
 - AI output never replaces the raw transcript.
@@ -1491,8 +1492,10 @@ policy; differences are called out.
   - refusals use a shared message, so missing and outside files look the same;
   - size and decompression caps apply.
 
-  The forbidden-pattern check is a substring match, so it is broader than intended in some cases
-  (for example, any path containing `.env` is refused, including `.environment`).
+  The forbidden-pattern check compares whole path components: `.ssh`, `.gnupg`, `.aws` and
+  `settings.local.json` must match exactly, and `.env*`, `id_rsa*`, `id_ed25519*` and
+  `voxelle.db*` match as name prefixes (so `.env.local` and `voxelle.db-wal` are refused, but
+  `my.environment-notes` is not).
 
 ### 9.6 HTTP MCP server
 
@@ -1704,30 +1707,20 @@ id without code changes.
 4. **Several bridge wrappers have no caller.** `insertAssistantText`, `storageInfo` and
    `getSessionSnapshot` are wired but unused, so assistant answers can be copied but not
    inserted, and a non-persistent database is not shown to the user.
-5. **The UI and core disagree on some values.**
-   - The UI's `aiCleanupMode` type lists `off`, `light` and `full`, while the core also accepts
-     `cleanup`, `concise`, `professional` and `casual`.
-   - The UI's `vocabRegister` options include `academic` and `historical`, which the discovery
-     code may not treat specially (section 5.13).
+5. **Clean-up modes: the core accepts more than the Settings dropdown offers.** The dropdown has
+   `off`, `light` and `full`; the core also accepts `cleanup`, `concise`, `professional` and
+   `casual`, which the Home rewrite buttons use. `update_settings` rejects any other value for
+   `aiCleanupMode` or `vocabRegister` (all seven Word Coach styles exist in the bundled lexicon).
 6. **No UI exists for retention or the model directory.** `retention_days` and `model_dir` work in
    the core but can only be changed by editing settings.
-7. **Sync commands run on the main thread.** Most are short, but `update_settings` and
-   `select_model` write to SQLite, and `mcp_start_http` binds a socket and joins a previous server
-   thread. A slow disk or a busy database connection can briefly stall the UI.
-8. **The mic opens while the session lock is held.** `start_mode` holds `session` while the
-   microphone opens. That can take up to the device timeout on a misbehaving device, and during
-   that time anything that needs `session` waits (including `get_session_snapshot` and the
-   Cancel hotkey's `dictation::cancel`).
-9. **Benchmarking blocks dictation.** `benchmark_models` holds `asr` for every installed model
+7. **Benchmarking blocks dictation.** `benchmark_models` holds `asr` for every installed model
    in turn, and a dictation stopped meanwhile waits for it to finish.
-10. **Download redirects are not re-validated** (section 9.3).
-11. **The forbidden-path check is a substring match** and can over-block (section 9.5).
-12. **Streaming transcription is not implemented.** `Capabilities::streaming` is always false;
-    transcription starts after stop.
-13. **The Assistant only receives voice prompts while its page is open.** If the user is on
-    another section when an assistant voice prompt finishes, the main window is shown but the
-    prompt is not run (inferred from the code; see section 6.3).
-14. **No end-to-end test covers a real voice.** The P0 definition of done still needs the manual
+8. **Cancel during a slow mic open still waits for the device.** `start_mode` no longer holds
+   `session` while the mic opens (stop, the UI and the level monitor are not blocked), but
+   `dictation::cancel` holds `session` while it waits for the `audio` lock to release the mic.
+9. **Streaming transcription is not implemented.** `Capabilities::streaming` is always false;
+   transcription starts after stop.
+10. **No end-to-end test covers a real voice.** The P0 definition of done still needs the manual
     run in `docs/manual-tests.md` (hotkey, speak, insert into another app, with networking
     disabled).
 

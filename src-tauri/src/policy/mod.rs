@@ -203,20 +203,15 @@ fn render_args_for_ui(tool_name: &str, args: &serde_json::Value) -> String {
 
 /// Sensitive filenames / directories tools may NEVER touch even inside an approved root.
 pub fn is_forbidden_path(canon: &Path, forbidden_roots: &[PathBuf]) -> bool {
-    let s = canon.to_string_lossy().to_ascii_lowercase();
-    let forbidden_segments = [
-        ".ssh",
-        ".gnupg",
-        ".aws",
-        "id_rsa",
-        "id_ed25519",
-        "voxelle.db",
-        "voxelle.db-wal",
-        "voxelle.db-shm",
-        ".env",
-        "settings.local.json",
-    ];
-    if forbidden_segments.iter().any(|seg| s.contains(seg)) {
+    // Matched per path component, so "project.environment.txt" or "awsome/" are not caught.
+    const EXACT: &[&str] = &[".ssh", ".gnupg", ".aws", "settings.local.json"];
+    // Prefixes cover variants: ".env.local", "id_rsa.pub", "voxelle.db-wal".
+    const PREFIX: &[&str] = &[".env", "id_rsa", "id_ed25519", "voxelle.db"];
+    let forbidden_component = canon.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy().to_ascii_lowercase();
+        EXACT.contains(&name.as_str()) || PREFIX.iter().any(|p| name.starts_with(p))
+    });
+    if forbidden_component {
         return true;
     }
     forbidden_roots.iter().any(|root| {
@@ -403,6 +398,18 @@ mod tests {
             policy.authorize(&store, "save_vocabulary_word", &benign, Some(&token2), false),
             PolicyDecision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn forbidden_names_match_whole_components_not_substrings() {
+        let no_roots: &[PathBuf] = &[];
+        for blocked in [".env", ".env.local", "id_rsa.pub", "voxelle.db-wal", ".SSH", "settings.local.json"] {
+            assert!(is_forbidden_path(&Path::new("/home/u/proj").join(blocked), no_roots), "{blocked}");
+        }
+        assert!(is_forbidden_path(Path::new("/home/u/.aws/credentials"), no_roots));
+        for allowed in ["project.environment.txt", "awsome-notes.md", "my.ssh-guide.md", "grid_rsa.txt"] {
+            assert!(!is_forbidden_path(&Path::new("/home/u/proj").join(allowed), no_roots), "{allowed}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ _Last updated: 2026-12-06 (audit + hardening pass and UI v3 "graphite" restyle; 
 
 ## 2026-12-06 audit fixes
 Behavior visible to the user is unchanged except where a bug produced wrong results. Evidence:
-`cargo test --lib` 146 passed / 0 failed / 2 ignored. `npm test` 32 passed. `npm run build` OK.
+`cargo test --lib` 149 passed / 0 failed / 2 ignored. `npm test` 32 passed. `npm run build` OK.
 None of these were exercised by a person in the running app.
 | Fix | Status | Evidence / notes |
 |---|---|---|
@@ -24,12 +24,21 @@ None of these were exercised by a person in the running app.
 | UI Automation object released after `CoUninitialize` | fixed | interface scoped inside the COM lifetime |
 | Assistant: a reply with `}` before `{` panicked the tool-call parser | fixed + test | `reversed_braces_in_a_reply_are_plain_text_not_a_panic` |
 | Policy: UNC (`\\host\share`), device (`\\.\`, `\\?\`) and relative paths were canonicalized before the folder check (network/device probe) | fixed + tests | lexical approved-folder check first; uniform error for missing vs. forbidden paths; NTFS alternate streams refused |
-| Local LLM: redirects followed, no output cap, no overall timeout, truncated output accepted, recursive `<think>` stripping | fixed + tests | no redirects; `num_predict`/`max_tokens` 4096; 64 KB output cap; 6-minute total timeout; length-truncated or unterminated streams are errors |
+| Local LLM: redirects followed, no output cap, no overall timeout, truncated output accepted, recursive `<think>` stripping | fixed + tests | no redirects; `num_predict`/`max_tokens` 4096; 64 KB output cap; 15-minute total timeout; length-truncated or unterminated streams are errors |
 | MCP HTTP: unbounded header lines/count and no timeout | fixed + test | 8 KB line cap, 64 headers (431), 15 s per connection |
 | Model download: non-2xx (or unreadable) status accepted; old model deleted before the new one was moved in; two downloads at once possible | fixed | 2xx required; atomic replace; one download at a time in the core (the UI already allowed only one) |
 | Retention of 0 days (only from a bad settings value) would delete all history | fixed | treated as "keep forever" |
 | Filler removal deleted "um"/"er"/"ah" in non-English speech (real words in German/Portuguese); dropped the period after a sentence-final filler; "I" lowercased with auto-capitalize off | fixed + tests | `filler_removal_keeps_sentence_ends_and_respects_language`, `pronoun_i_stays_capital_without_auto_capitalize` |
 | UI: shortcut recorder could save twice or keep the core capture running after closing; late download progress left a row stuck; assistant voice prompts could start a second turn; listener leaks in title bar/overlay; LLM model dropdown showed the wrong model when the saved one wasn't listed; copy buttons had no error toast | fixed | `npm run build` + `npm test` pass; not clicked through |
+| Model download: redirect targets were not checked against the allowlist | fixed + test | final URL read from WinHTTP and passed through `guard_url`; `model_download_redirect_targets_are_allowlisted` |
+| File policy: forbidden names matched as substrings (`.environment` refused) | fixed + test | whole-component match; `forbidden_names_match_whole_components_not_substrings` |
+| `update_settings` saved any `aiCleanupMode` / `vocabRegister` string (an unknown value silently disabled cleanup or Word Coach) | fixed + test | `settings_patch_rejects_values_the_core_would_ignore` |
+| `update_settings`, `select_model` and the MCP HTTP start/stop/token commands ran on the UI thread (SQLite write, socket bind, thread join) | fixed (build only) | now async through `blocking` |
+| Mic open held the session lock, so stop/UI snapshot/level monitor waited on a slow device | fixed (build only) | lock released during open; a stop or cancel meanwhile drops the new recording via the generation check. Cancel itself still waits for the audio lock |
+| An assistant voice prompt was dropped when the Assistant page was not open | fixed (build only) | prompt held in the store and run when the page mounts |
+| Assistant system prompt omitted the `get_word_details` tool | fixed | tool listed |
+| LLM total timeout 6 minutes cut off slow local models (regressed commit e074470's intent) | changed | 15 minutes; read timeout still 180 s between chunks |
+| WordNet 3.0 and wordfreq data bundled without attribution | fixed | NOTICE + dependencies.md "Bundled data" |
 | Known and **not** changed (would change functionality) | open | MCP `--mcp-allow-writes` CLI flag and the in-app write toggle auto-approve `save_vocabulary_word` without per-call approval; model download does not consult `offline_mode` (consent is the opt-in, decisions.md 2026-12-06) |
 
 ## P0 — Reliable desktop dictation

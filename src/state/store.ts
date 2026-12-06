@@ -59,6 +59,10 @@ interface AppState {
   translationSource: string;
   lastTranslation: TranslationOutput | null;
   translationBusy: boolean;
+  /** A spoken assistant prompt waiting for the Assistant page to run it (it may not be open yet). */
+  pendingVoicePrompt: { id: number; text: string } | null;
+  receiveVoicePrompt: (text: string) => void;
+  takeVoicePrompt: () => string | null;
   toasts: Toast[];
   setLastResult: (r: DictationResult) => void;
   applyCleanupEdit: (historyId: string | null, editedText: string | null) => void;
@@ -73,6 +77,7 @@ interface AppState {
 }
 
 let nextToastId = 1;
+let nextVoicePromptId = 1;
 const TOAST_MS = 2600;
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -85,6 +90,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   translationSource: "",
   lastTranslation: null,
   translationBusy: false,
+  pendingVoicePrompt: null,
+  receiveVoicePrompt: (text) =>
+    set({ pendingVoicePrompt: { id: nextVoicePromptId++, text }, section: "assistant" }),
+  takeVoicePrompt: () => {
+    const pending = get().pendingVoicePrompt;
+    if (pending) set({ pendingVoicePrompt: null });
+    return pending?.text ?? null;
+  },
   toasts: [],
   setLastResult: (lastResult) =>
     set((s) => ({ lastResult, recentResults: [lastResult, ...s.recentResults].slice(0, RECENT_RESULTS_MAX) })),
