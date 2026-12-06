@@ -14,6 +14,12 @@ use crate::storage::{HistoryEntry, Store};
 
 const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const LLM_READ_TIMEOUT: Duration = Duration::from_secs(180);
+/// Whole-request ceiling: the read timeout resets on every streamed chunk, so a model stuck in a
+/// repetition loop would otherwise stream forever (security.md §2 runtime caps).
+const LLM_TOTAL_TIMEOUT: Duration = Duration::from_secs(360);
+/// Output caps (security.md §2): tokens requested from the server, and bytes we accept.
+const LLM_MAX_TOKENS: u32 = 4096;
+const LLM_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Error)]
 pub enum LlmError {
@@ -160,15 +166,16 @@ impl HttpLlmProvider {
         let res = rt.block_on(async {
             let client = reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(LLM_CONNECT_TIMEOUT)
                 .timeout(Duration::from_secs(10))
                 .build()?;
             let resp = client.get(&url).send().await?;
             let status = resp.status();
-            let val: serde_json::Value = resp.json().await?;
             if !status.is_success() {
                 return Ok::<_, reqwest::Error>((false, vec![], Some(format!("HTTP {status}"))));
             }
+            let val: serde_json::Value = resp.json().await?;
             let models = match kind {
                 ProviderKind::Ollama => val["models"]
                     .as_array()
@@ -226,6 +233,7 @@ impl LlmProvider for HttpLlmProvider {
                 serde_json::json!({
                     "model": self.config.model,
                     "stream": true,
+                    "options": {"num_predict": LLM_MAX_TOKENS},
                     "messages": [
                         {"role": "system", "content": system},
                         {"role": "user", "content": user_content},
@@ -237,6 +245,7 @@ impl LlmProvider for HttpLlmProvider {
                 serde_json::json!({
                     "model": self.config.model,
                     "stream": false,
+                    "max_tokens": LLM_MAX_TOKENS,
                     "messages": [
                         {"role": "system", "content": system},
                         {"role": "user", "content": user_content},
@@ -252,8 +261,11 @@ impl LlmProvider for HttpLlmProvider {
 
         let kind = self.config.kind;
         rt.block_on(async {
+            // No redirects: guard_url vetted only this URL, and a redirect would re-send the
+            // transcript to wherever the local server points it.
             let client = reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(LLM_CONNECT_TIMEOUT)
                 .read_timeout(LLM_READ_TIMEOUT)
                 .build()
@@ -293,17 +305,27 @@ impl LlmProvider for HttpLlmProvider {
                     ProviderKind::Ollama => {
                         let mut buf = Vec::new();
                         let mut acc = String::new();
+                        let mut done = None;
                         while let Some(chunk) = resp
                             .chunk()
                             .await
                             .map_err(|e| LlmError::Request(describe_reqwest_error(&e)))?
                         {
                             buf.extend_from_slice(&chunk);
-                            drain_ndjson_lines(&mut buf, &mut acc)?;
+                            if buf.len() > LLM_MAX_OUTPUT_BYTES * 4 {
+                                return Err(LlmError::InvalidResponse("stream line too long".into()));
+                            }
+                            drain_ndjson_lines(&mut buf, &mut acc, &mut done)?;
                         }
                         if !buf.is_empty() {
                             buf.push(b'\n');
-                            drain_ndjson_lines(&mut buf, &mut acc)?;
+                            drain_ndjson_lines(&mut buf, &mut acc, &mut done)?;
+                        }
+                        // A half-finished answer must never be inserted as if it were complete.
+                        match done.as_deref() {
+                            None => return Err(LlmError::InvalidResponse("the model stopped before finishing".into())),
+                            Some("length") => return Err(LlmError::InvalidResponse("the answer was cut off at the length limit".into())),
+                            Some(_) => {}
                         }
                         let cleaned = strip_think_tags(&acc);
                         if cleaned.is_empty() {
@@ -313,23 +335,41 @@ impl LlmProvider for HttpLlmProvider {
                         }
                     }
                     ProviderKind::OpenAiCompat => {
-                        let val: serde_json::Value = resp
-                            .json()
+                        let mut raw = Vec::new();
+                        while let Some(chunk) = resp
+                            .chunk()
                             .await
-                            .map_err(|e| LlmError::InvalidResponse(describe_reqwest_error(&e)))?;
+                            .map_err(|e| LlmError::Request(describe_reqwest_error(&e)))?
+                        {
+                            raw.extend_from_slice(&chunk);
+                            if raw.len() > LLM_MAX_OUTPUT_BYTES * 4 {
+                                return Err(LlmError::InvalidResponse("response too large".into()));
+                            }
+                        }
+                        let val: serde_json::Value = serde_json::from_slice(&raw)
+                            .map_err(|e| LlmError::InvalidResponse(e.to_string()))?;
+                        if val["choices"][0]["finish_reason"].as_str() == Some("length") {
+                            return Err(LlmError::InvalidResponse("the answer was cut off at the length limit".into()));
+                        }
                         let content = val["choices"][0]["message"]["content"]
                             .as_str()
+                            .filter(|s| s.len() <= LLM_MAX_OUTPUT_BYTES)
                             .map(strip_think_tags)
                             .filter(|s| !s.is_empty())
-                            .ok_or_else(|| LlmError::InvalidResponse("empty message content".into()))?;
+                            .ok_or_else(|| LlmError::InvalidResponse("empty or oversized message content".into()))?;
                         Ok(content)
                     }
                 }
             });
+            let deadline = Instant::now() + LLM_TOTAL_TIMEOUT;
             while !req_task.is_finished() {
                 if cancel.is_cancelled() {
                     req_task.abort();
                     return Err(LlmError::Cancelled);
+                }
+                if Instant::now() >= deadline {
+                    req_task.abort();
+                    return Err(LlmError::Request("the local model took too long to answer".into()));
                 }
                 tokio::time::sleep(Duration::from_millis(35)).await;
             }
@@ -363,7 +403,9 @@ fn describe_reqwest_error(e: &reqwest::Error) -> String {
     msg
 }
 
-fn drain_ndjson_lines(buf: &mut Vec<u8>, acc: &mut String) -> Result<(), LlmError> {
+/// Parse complete NDJSON lines from an Ollama stream into `acc`. `done` becomes the stream's
+/// `done_reason` (or "") once the final `"done": true` line arrives.
+fn drain_ndjson_lines(buf: &mut Vec<u8>, acc: &mut String, done: &mut Option<String>) -> Result<(), LlmError> {
     while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
         let line = String::from_utf8_lossy(&line_bytes);
@@ -378,25 +420,36 @@ fn drain_ndjson_lines(buf: &mut Vec<u8>, acc: &mut String) -> Result<(), LlmErro
         }
         if let Some(piece) = val["message"]["content"].as_str() {
             acc.push_str(piece);
+            if acc.len() > LLM_MAX_OUTPUT_BYTES {
+                return Err(LlmError::InvalidResponse("model output exceeded 64 KB".into()));
+            }
+        }
+        if val["done"].as_bool() == Some(true) {
+            *done = Some(val["done_reason"].as_str().unwrap_or("").to_string());
         }
     }
     Ok(())
 }
 
+/// Remove `<think>…</think>` reasoning blocks in one pass. An unclosed `<think>` drops the rest,
+/// so reasoning never leaks into inserted text.
 fn strip_think_tags(s: &str) -> String {
-    let mut rest = s.trim();
-    while let Some(start) = rest.find("<think>") {
-        if let Some(end_rel) = rest[start..].find("</think>") {
-            let after = &rest[start + end_rel + "</think>".len()..];
-            let before = &rest[..start];
-            let combined = format!("{before}{after}");
-            return strip_think_tags(&combined);
-        } else {
-            break;
+    const OPEN: &str = "<think>";
+    const CLOSE: &str = "</think>";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        match rest[start..].find(CLOSE) {
+            Some(end_rel) => rest = &rest[start + end_rel + CLOSE.len()..],
+            None => {
+                rest = "";
+                break;
+            }
         }
     }
-    rest = rest.trim();
-    rest.to_string()
+    out.push_str(rest);
+    out.trim().to_string()
 }
 
 pub fn cleanup_system_prompt(action: CleanupAction, custom_prompt: &str) -> String {
@@ -591,14 +644,30 @@ mod tests {
         buf.push(b'\n');
         buf.extend_from_slice(br#"{"message":{"content":"</think>Clean sentence."},"done":true}"#);
         buf.push(b'\n');
-        drain_ndjson_lines(&mut buf, &mut acc).unwrap();
+        let mut done = None;
+        drain_ndjson_lines(&mut buf, &mut acc, &mut done).unwrap();
         assert!(buf.is_empty());
+        assert_eq!(done.as_deref(), Some(""));
         assert_eq!(strip_think_tags(&acc), "Clean sentence.");
 
         let mut err_buf = br#"{"error":"model requires more system memory"}"#.to_vec();
         err_buf.push(b'\n');
         let mut err_acc = String::new();
-        let err = drain_ndjson_lines(&mut err_buf, &mut err_acc).unwrap_err();
+        let err = drain_ndjson_lines(&mut err_buf, &mut err_acc, &mut None).unwrap_err();
         assert!(err.to_string().contains("model requires more system memory"));
+
+        let mut cut = br#"{"message":{"content":"half"},"done":true,"done_reason":"length"}"#.to_vec();
+        cut.push(b'\n');
+        let mut cut_done = None;
+        drain_ndjson_lines(&mut cut, &mut String::new(), &mut cut_done).unwrap();
+        assert_eq!(cut_done.as_deref(), Some("length"));
+    }
+
+    #[test]
+    fn think_tags_are_stripped_without_recursion_or_leaks() {
+        assert_eq!(strip_think_tags("<think>a</think>One <think>b</think>two"), "One two");
+        assert_eq!(strip_think_tags("Answer.<think>unfinished reasoning"), "Answer.");
+        let many = "<think>x</think>".repeat(20_000) + "done";
+        assert_eq!(strip_think_tags(&many), "done");
     }
 }

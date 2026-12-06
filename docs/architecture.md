@@ -1,14 +1,17 @@
 # Architecture — Voxelle
 
-Local-first, offline-by-default dictation + voice-AI desktop app. This document is the map; module
-behavior is authoritative in code and in `feature-status.md`.
+Local-first, offline-by-default dictation + voice-AI desktop app. This document is the map. For
+function-level detail (every module, IPC command, event, table and lock) see
+`developer-guide.md`. Feature maturity and evidence are in `feature-status.md`.
+
+_Last updated: 2026-12-06._
 
 ## Stack
 - **Shell:** Tauri 2 (Rust host process + WebView2/WebKit renderer). The renderer has **no Node/OS
   access** (context isolation, strict CSP, validated IPC commands only) — security.md §6.
 - **Core:** Rust, split into modules with explicit lifecycles (start/health/cancel/stop/cleanup).
 - **UI:** React + TypeScript + Vite. Talks to the core only through typed Tauri IPC commands + events.
-- **ASR:** whisper.cpp via `whisper-rs` (sidecar binary fallback). Behind a `SpeechBackend` trait.
+- **ASR:** whisper.cpp via `whisper-rs`, linked in-process. Behind a `SpeechBackend` trait.
 - **Audio:** `cpal` capture on a dedicated thread.
 - **Storage:** SQLite (migrations, parameterized queries). Weights live outside the DB.
 
@@ -34,35 +37,59 @@ behavior is authoritative in code and in `feature-status.md`.
 │  │ (cpal/thr)│      │ (whisper/thr)│    │ (adapter)    │         │
 │  └───────────┘      └──────────────┘    └──────────────┘         │
 │                                                                  │
-│  Network module (single egress point; offline switch) — unused   │
-│  by the P0 core loop; gates model downloads only.                │
+│  Network module (single egress point) — never used by the        │
+│  dictation loop; model downloads + loopback LLM calls only.      │
 └────────────────────────────────────────────────────────────────┘
 ```
 Audio capture and inference run **off the UI thread** (dedicated threads/workers) with explicit
-cancel and cleanup on stop/error/exit. No inference or audio work blocks IPC.
+cancel and cleanup on stop/error/exit. Every IPC command that can wait on the speech engine, the
+disk or the network is `async` and runs on Tauri's blocking pool, so the window never freezes.
+
+Threads: the Tauri main/UI thread; one process-lifetime audio thread (COM MTA on Windows); the
+keyboard-hook thread plus a hotkey worker that serializes start/stop requests; a thread per
+dictation that transcribes and inserts; the blocking pool for commands; and the optional MCP HTTP
+thread with its own single-threaded Tokio runtime.
+
+**Lock order.** `AppState` holds several mutexes. When more than one is needed, take `asr` before
+`settings` (model loading reads the model folder from settings while holding `asr`). Code that
+holds `settings` must release it before locking `asr`. Copy what you need out of `settings` and
+drop the guard first.
 
 ## Module boundaries (separable per principles.md)
-- `ui/` — React app: UI, settings screens, state mirror. No business logic beyond presentation.
-- `core/session` — the dictation **state machine** (below) and session lifecycle. Single source of
-  truth; rejects illegal transitions; guarantees no duplicate sessions and mic release.
-- `core/audio` — `AudioCapture` trait + `cpal` implementation: device enumeration, selection, level
-  metering, start/stop, disconnect recovery.
-- `core/asr` — `SpeechBackend` trait (`load / transcribe / cancel / unload / capabilities`) +
-  `whisper-rs` implementation. Engine-agnostic so other backends can be added without touching the
-  rest. CPU always; optional GPU with CPU fallback.
-- `core/insert` — `TextInserter` trait + per-OS adapters. Order: native insert → clipboard paste →
-  manual-copy fallback. Strips control chars; never auto-submits (security.md §3). Clipboard
-  save/restore when safe. States: inserted / copied-only / failed.
-- `core/hotkey` — `HotkeyBackend` trait + per-OS adapters. Toggle/cancel via Tauri global-shortcut;
-  push-to-talk key-release via a key-state layer.
-- `core/models` — model manager: list/install/import/verify(SHA-256)/select/unload/remove, per-model
-  metadata (purpose, local/remote, size, languages, hardware, license, source, measured speed).
-- `core/storage` — SQLite: settings, dictation history (raw transcript stored separately from any
-  AI-edited text), retention, export/delete, migrations.
-- `core/net` — the **single** network module. Deny-by-default; enforces offline mode. Only the model
-  manager uses it (consented downloads). The P0 dictation loop never calls it.
-- `core/policy` *(P4+)* — central deny-by-default policy engine for tools/MCP (security.md §2). Not in
-  P0; cleanup/translation/vocabulary LLM calls run with **no tools/fs/network**.
+All Rust paths are under `src-tauri/src/`.
+- `src/` (UI) — React app: pages in `sections/`, shared controls in `components/`, IPC in
+  `ipc/bridge.ts`. No business logic beyond presentation; pure helpers live in `state/derive.ts`.
+- `commands.rs` — every IPC command, validated. `lib.rs` registers them and wires plugins, the tray,
+  the overlay window and device notifications.
+- `dictation.rs` — the pipeline: start/stop recording, transcribe, deterministic clean-up,
+  dictionary, snippets, optional LLM clean-up or translation, insertion, history, events.
+- `session/` — the dictation **state machine** (below) and session generations, so a stale result
+  from an earlier recording is ignored. Rejects illegal transitions; guarantees mic release.
+- `audio/` — `AudioCapture` trait + `cpal` implementation: device enumeration, default-device
+  resolution, hotplug notifications, level metering, optional keep-mic-ready, resampling to 16 kHz.
+- `asr/` — `SpeechBackend` trait (`load / transcribe / unload / capabilities`) + whisper.cpp
+  implementation. CPU always; optional Vulkan GPU with CPU fallback (remembered, so a failing GPU
+  is not retried on every dictation).
+- `insert/` — `TextInserter` trait + Windows adapter. Pure `choose_strategy` picks type → paste →
+  copy-only from the target (terminal, password field, elevated app, remote desktop, our own
+  window). `sanitize_for_insertion` strips control characters and normalizes every line break so
+  insertion can never submit a form or run a terminal command. States: inserted / copied-only / failed.
+- `hotkeys/` — low-level keyboard hook (Windows), pure chord matcher, shortcut rules, and the
+  recorder used by Settings. Self-repairs the hook when Windows drops it.
+- `models/` — catalog with pinned sizes and SHA-256, GGML format check, user-supplied models,
+  recommendation from measured speed.
+- `postprocess.rs` — punctuation, capitalization, filler removal (language-aware), personal
+  dictionary replacements, snippet expansion.
+- `llm/` — local LLM client (Ollama, OpenAI-compatible). Loopback only, no redirects, token and
+  byte caps, total timeout, `<think>` stripping. Used by clean-up, translation and Word Coach.
+- `translate/`, `vocab/` — translation and Word Coach.
+- `assistant/` + `policy/` — the voice assistant and the deny-by-default policy engine (tool risk
+  tiers, single-use approval tokens bound to the exact arguments, approved folders, audit log).
+- `mcp/` — MCP server over stdio (`voxelle --mcp`) or loopback HTTP (Host/Origin/Bearer checks,
+  size, header and time limits).
+- `net/` — the **single** network module. Deny-by-default host allowlist; HTTPS for remote hosts;
+  loopback allowed for the local LLM. The dictation loop never calls it.
+- `storage/` — SQLite schema, migrations, queries; settings struct with defaults.
 
 ## Dictation state machine (P0 §0.1)
 ```
@@ -82,20 +109,33 @@ active session at a time (new start requests while non-idle are refused, not que
 
 ## Security posture (summary; authoritative in 01-security.md)
 - Transcripts and all imported/retrieved text are **untrusted data**, never instructions.
-- Core ASR/cleanup path: **no tools, no fs, no network.** Tools only exist in the assistant/MCP
-  features behind the policy engine (later priorities).
+- Core ASR/cleanup path: **no tools, no fs, no network** (the local LLM is reached over loopback
+  only). Tools exist only in the assistant and MCP features, behind the policy engine.
 - Renderer: context isolation + strict CSP + validated IPC; transcripts rendered as text, never HTML.
-- Paths canonicalized + allowlisted at open time; tools can never touch DB/config/manifests/secrets.
-- Network egress only through `core/net`; offline mode enforced there.
+- Tool file paths are checked lexically against approved folders *before* any filesystem access
+  (so UNC/device paths never trigger network or device I/O), then canonicalized and re-checked.
+  Tools can never touch the DB, config, model folder or secrets.
+- Network egress only through `net/`.
 
 ## Data & storage
-- SQLite file in a user-only data dir. Tables (P0): `settings`, `dictation_history`
-  (raw transcript column distinct from any `edited_text`), `models` (metadata + measured speed),
-  `migrations`. Export (JSON/text) + delete + "disable transcript storage entirely" switch.
-- Model weights live in a user-selectable model directory, never in the DB, never committed.
+- SQLite file in the per-user app data dir (`VOXELLE_DATA_DIR` overrides it). Tables: `settings`
+  (one JSON row), `history` (immutable `raw_transcript` enforced by a trigger, separate
+  `edited_text`), `model_facts` (verification + measured speed), `vocab_words`, `vocab_seen`,
+  `policy_audit_log`, `kv_meta` (e.g. the MCP token), `snippets`, `personal_dictionary`.
+  Migrations are versioned; a newer schema than the app knows is refused rather than damaged.
+- If the database cannot be opened, the app runs on an in-memory database and logs why
+  (`storage_info` reports `persistent: false`; the UI does not show this yet).
+- History export (JSON to Downloads), per-entry delete, clear all, retention, and a switch that
+  turns transcript storage off entirely.
+- Model weights live in a user-selectable model folder, never in the DB, never committed.
 
-## What P0 builds vs. defers
-- **P0 builds:** the full loop — hotkey → record → whisper → insert — offline, plus model manager
-  (local ASR), settings, history, privacy dashboard essentials, and the state machine + adapters.
-- **Deferred:** AI cleanup (P1), voice translation (P2), vocabulary coach (P3), assistant + policy engine (P4),
-  MCP server (P5), performance/hardening (P6). Planned sections appear in the UI as **planned** until their priority lands.
+## UI ↔ core events
+`session_update` (state + mic level), `dictation_result`, `translation_result`,
+`assistant_voice_prompt`, `shortcut_capture`, `model_download_progress`, `audio_devices_changed`,
+`cleanup_result`. `src/ipc/bridge.ts` has a typed subscribe helper for each.
+
+## Priorities
+P0 (dictation) is still *in progress*: its definition of done needs a real-voice run from another
+app with networking disabled (`manual-tests.md`). P1–P5 (AI clean-up, translation, Word Coach,
+assistant + policy engine, MCP) are built and unit-tested and marked *experimental* in
+`feature-status.md`. P6 (performance and future work) is planned.

@@ -972,7 +972,7 @@ mod tests {
         assert!(s.delete_snippet(&sn.id).unwrap());
         assert!(s.list_snippets().unwrap().is_empty());
 
-        let d1 = s.upsert_dictionary_entry(None, "", "Wispr Flow", true).unwrap();
+        let d1 = s.upsert_dictionary_entry(None, "", "Acme Cloud", true).unwrap();
         let d2 = s
             .upsert_dictionary_entry(None, "btw", "by the way", true)
             .unwrap();

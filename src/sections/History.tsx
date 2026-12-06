@@ -23,7 +23,7 @@ export function History() {
 
   return (
     <div className="page">
-      <div className="page__head row-between" style={{ alignItems: "flex-end" }}>
+      <div className="page__head page__head--split">
         <div>
           <h1>History</h1>
           <p className="sub">Stored locally on this device.</p>
@@ -75,7 +75,7 @@ export function History() {
                 onChange={(e) => setQuery(e.target.value)}
                 aria-label="Search history"
               />
-              {shown.length === 0 && <p className="faint" style={{ marginTop: 18 }}>No matches for “{query}”.</p>}
+              {shown.length === 0 && <p className="faint">No matches for “{query}”.</p>}
               {groupByDay(shown).map((g) => (
                 <div key={g.label}>
                   <div className="day">{g.label}</div>

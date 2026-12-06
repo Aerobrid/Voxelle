@@ -169,9 +169,8 @@ pub fn download_file_verified(
             )));
         }
     }
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
-    }
+    // rename replaces an existing file atomically on every platform; deleting first would lose a
+    // working model if the rename then failed (e.g. the file is open in the speech engine).
     std::fs::rename(&part, dest).map_err(|e| {
         let _ = std::fs::remove_file(&part);
         NetError::Io(e.to_string())
@@ -264,7 +263,9 @@ fn stream_https_to_file(
             &mut status_len,
             std::ptr::null_mut(),
         );
-        if status >= 400 {
+        // WinHTTP follows redirects itself, so anything but 2xx here (including 0 when the status
+        // could not be read) means the body is not the file.
+        if !(200..300).contains(&status) {
             return Err(NetError::Request(format!("HTTP {status}")));
         }
 

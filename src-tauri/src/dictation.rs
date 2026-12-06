@@ -224,6 +224,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
             punctuation: s.punctuation,
             auto_capitalize: s.auto_capitalize,
             remove_filler_words: s.remove_filler_words,
+            english: true,
         };
         (
             lang,
@@ -407,7 +408,11 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
             (Some(tr_text.clone()), Some(out), Some(tr_text))
         }
     } else {
-        let postprocessed = crate::postprocess::apply(&transcription.text, cleanup_opts);
+        let spoken_english = transcription.language.as_deref().is_none_or(|l| l == "en");
+        let postprocessed = crate::postprocess::apply(
+            &transcription.text,
+            crate::postprocess::CleanupOptions { english: spoken_english, ..cleanup_opts },
+        );
         let after_dict = crate::postprocess::apply_dictionary(&postprocessed, &dict_rules);
         let (det_text, exact_snippet) = match crate::postprocess::apply_snippets(&after_dict, &snippet_rules) {
             crate::postprocess::SnippetMatch::Exact(exp) => (exp, true),

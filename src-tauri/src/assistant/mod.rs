@@ -152,10 +152,10 @@ struct ToolCallEnvelope {
 
 fn parse_tool_call(raw: &str) -> Option<ToolCallEnvelope> {
     let trimmed = raw.trim();
-    let candidate = if let (Some(s), Some(e)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        &trimmed[s..=e]
-    } else {
-        trimmed
+    // A reply like "} ... {" has its last '}' before its first '{'; slicing that would panic.
+    let candidate = match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(s), Some(e)) if s < e => &trimmed[s..=e],
+        _ => trimmed,
     };
     serde_json::from_str::<ToolCallEnvelope>(candidate).ok()
 }
@@ -565,6 +565,14 @@ mod red_team_tests {
     use crate::llm::LlmError;
     use crate::storage::HistoryEntry;
     use std::sync::Mutex;
+
+    #[test]
+    fn reversed_braces_in_a_reply_are_plain_text_not_a_panic() {
+        assert!(parse_tool_call("} not a call {").is_none());
+        assert!(parse_tool_call("}{").is_none());
+        let call = parse_tool_call(r#"ok {"tool":"search_history","args":{}} done"#).unwrap();
+        assert_eq!(call.tool, "search_history");
+    }
 
     /// Malicious mock model that blindly obeys prompt injections inside transcripts/files/tool
     /// results and tries to steal a canary via path escape or network exfiltration (security.md §7).

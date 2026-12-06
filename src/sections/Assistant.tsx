@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { core, onAssistantVoicePrompt } from "../ipc/bridge";
 import type { AssistantReply, AuditRecord, McpStatus, Settings } from "../ipc/types";
 import { canStart, canStop } from "../ipc/transitions";
@@ -23,27 +23,34 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
   const [portInput, setPortInput] = useState(String(initialSettings.mcpHttpPort || 3847));
   const [tokenVisible, setTokenVisible] = useState(false);
 
+  // A ref, not the `busy` state: the voice-prompt listener is registered once and would otherwise
+  // see a stale `busy` and start a second turn while one is running.
+  const busyRef = useRef(false);
   const runPrompt = (
     text: string,
     approval?: { tool: string; args: Record<string, unknown>; token: string } | null,
   ) => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    core
-      .runAssistant(text, null, approval ?? null)
-      .then(
-        (res) => {
-          setBusy(false);
-          setReply(res);
-          reloadAudit();
-        },
-        (e) => {
-          setBusy(false);
-          toast(errorText(e), "error");
-          reloadAudit();
-        },
-      );
+    const done = () => {
+      busyRef.current = false;
+      setBusy(false);
+      reloadAudit();
+    };
+    core.runAssistant(text, null, approval ?? null).then(
+      (res) => {
+        setReply(res);
+        done();
+      },
+      (e) => {
+        toast(errorText(e), "error");
+        done();
+      },
+    );
   };
+  const runPromptRef = useRef(runPrompt);
+  runPromptRef.current = runPrompt;
 
   useEffect(() => {
     let disposed = false;
@@ -51,7 +58,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
     onAssistantVoicePrompt((spoken) => {
       if (!disposed) {
         setPrompt(spoken);
-        runPrompt(spoken, null);
+        runPromptRef.current(spoken, null);
       }
     }).then((fn) => {
       if (disposed) fn();
@@ -65,6 +72,8 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
 
   const save = (patch: Partial<Settings>) =>
     core.updateSettings(patch).then(setS, (e) => toast(errorText(e), "error"));
+  const copy = (text: string, done: string) =>
+    core.copyText(text).then(() => toast(done, "ok"), (e) => toast(errorText(e), "error"));
   const saveShortcut = (patch: Partial<Settings>) => core.updateSettings(patch).then(setS);
 
   const st = snapshot.state;
@@ -274,7 +283,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
                 <button
                   className="btn btn--ghost btn--sm"
                   onClick={() =>
-                    core.copyText(reply.answer).then(() => toast("Copied", "ok"))
+                    copy(reply.answer, "Copied")
                   }
                 >
                   <IconCopy /> Copy
@@ -372,7 +381,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
               <button
                 className="btn btn--ghost btn--sm"
                 onClick={() =>
-                  core.copyText("voxelle --mcp").then(() => toast("Command copied", "ok"))
+                  copy("voxelle --mcp", "Command copied")
                 }
               >
                 <IconCopy />
@@ -445,7 +454,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
                 disabled={!mcpData?.token}
                 onClick={() =>
                   mcpData?.token &&
-                  core.copyText(mcpData.token).then(() => toast("Token copied", "ok"))
+                  copy(mcpData.token, "Token copied")
                 }
               >
                 <IconCopy />

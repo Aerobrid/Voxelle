@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { core } from "../ipc/bridge";
 import type { Settings, VocabWord } from "../ipc/types";
 import { errorText, useCore } from "../state/useCore";
@@ -15,6 +15,14 @@ const REGISTERS: Array<[Settings["vocabRegister"], string]> = [
   ["literary", "Literary"],
   ["historical", "Historical"],
   ["advanced", "Rare & uncommon"],
+];
+
+type Tab = "discover" | "saved" | "report";
+
+const TABS: Array<[Tab, string]> = [
+  ["discover", "Suggested"],
+  ["saved", "Saved"],
+  ["report", "Speech report"],
 ];
 
 function formatDef(raw: string): string {
@@ -43,36 +51,26 @@ function WordCard({
 
   return (
     <div className="card">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <h2 style={{ margin: 0, fontSize: "16.5px", fontWeight: 600 }}>{w.word}</h2>
+      <div className="word__head">
+        <h2>{w.word}</h2>
         {w.pos && <span className="tag">{w.pos}</span>}
-        {w.register && <span className="tag tag--accent">{w.register}</span>}
+        {w.register && <span className="tag">{w.register}</span>}
       </div>
       {rows.length > 0 && (
-        <div
-          style={{
-            marginTop: 10,
-            paddingTop: 10,
-            borderTop: "1px solid var(--border, rgba(255,255,255,0.08))",
-            display: "grid",
-            gridTemplateColumns: "88px 1fr",
-            gap: "6px 12px",
-            alignItems: "baseline",
-          }}
-        >
+        <div className="word__rows">
           {rows.map((r) => (
-            <div key={r.label} style={{ display: "contents" }}>
-              <span className="faint small" style={{ fontWeight: 500 }}>{r.label}</span>
-              <span className={r.primary ? "" : "muted small"} style={{ lineHeight: 1.45 }}>
+            <Fragment key={r.label}>
+              <span className="word__label">{r.label}</span>
+              <span className={`word__text${r.primary ? "" : " word__text--secondary"}`}>
                 {r.quote ? `“${r.text}”` : r.text}
               </span>
-            </div>
+            </Fragment>
           ))}
         </div>
       )}
-      <div className="actions" style={{ marginTop: 12 }}>
+      <div className="actions actions--foot">
         {!isSaved && (
-          <button className="btn btn--primary btn--sm" onClick={() => onStatus(w.word, "saved")}>
+          <button className="btn btn--sm" onClick={() => onStatus(w.word, "saved")}>
             Save
           </button>
         )}
@@ -90,7 +88,7 @@ function WordCard({
 }
 
 export function Vocabulary() {
-  const [tab, setTab] = useState<"discover" | "saved" | "report">("discover");
+  const [tab, setTab] = useState<Tab>("discover");
   const [settingsQ, reloadSettings] = useCore(() => core.getSettings(), []);
   const [wordsQ, reloadWords] = useCore(() => core.vocabList(), []);
   const [reportVersion, setReportVersion] = useState(0);
@@ -152,20 +150,20 @@ export function Vocabulary() {
 
   return (
     <div className="page">
-      <div className="page__head row-between" style={{ alignItems: "flex-end" }}>
+      <div className="page__head row-between">
         <div>
           <h1>Word Coach</h1>
-          <p className="sub">Discover fresh thesaurus words for your dictations and general practice. Your local model can add usage examples.</p>
+          <p className="sub">Fresh words drawn from your dictations, plus a few for general practice. A local model can add usage examples.</p>
         </div>
         <div className="actions">
-          <button className="btn btn--primary btn--sm" disabled={busy || !s || s.vocabPaused} onClick={discover}>
+          <button className="btn btn--primary" disabled={busy || !s || s.vocabPaused} onClick={discover}>
             {busy ? "Analyzing…" : "Discover words"}
           </button>
         </div>
       </div>
 
       {s && (
-        <div className="group" style={{ marginBottom: 18 }}>
+        <div className="group group--spaced">
           <div className="field">
             <span className="field__label">
               <span>Register</span>
@@ -206,17 +204,19 @@ export function Vocabulary() {
         </div>
       )}
 
-      <div className="row-between" style={{ marginBottom: 14 }}>
-        <div className="actions">
-          <button className={`btn btn--sm ${tab === "discover" ? "btn--primary" : "btn--ghost"}`} onClick={() => setTab("discover")}>
-            Suggested
-          </button>
-          <button className={`btn btn--sm ${tab === "saved" ? "btn--primary" : "btn--ghost"}`} onClick={() => setTab("saved")}>
-            Saved
-          </button>
-          <button className={`btn btn--sm ${tab === "report" ? "btn--primary" : "btn--ghost"}`} onClick={() => setTab("report")}>
-            Speech report
-          </button>
+      <div className="toolbar">
+        <div className="seg" role="tablist" aria-label="Word Coach view">
+          {TABS.map(([id, text]) => (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={tab === id}
+              className={`seg__btn${tab === id ? " seg__btn--active" : ""}`}
+              onClick={() => setTab(id)}
+            >
+              {text}
+            </button>
+          ))}
         </div>
         {confirmDelete ? (
           <div className="actions">
@@ -247,7 +247,7 @@ export function Vocabulary() {
               <>
                 <input
                   className="input search"
-                  style={{ marginBottom: 14 }}
+                  aria-label="Filter words"
                   placeholder="Filter words"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -278,7 +278,7 @@ function SpeechReport() {
     <Gate q={reportQ}>
       {(r) => (
         <>
-          <div className="stats" style={{ marginBottom: 14 }}>
+          <div className="stats stats--spaced">
             <div className="stat">
               <div className="stat__value">{r.totalWords}</div>
               <div className="stat__label">Words analyzed ({r.transcriptsAnalyzed} clips)</div>
@@ -316,7 +316,7 @@ function SpeechReport() {
                 </div>
               )}
             </div>
-            <div className="tile" style={{ gridColumn: "1 / -1" }}>
+            <div className="tile tile--wide">
               <div className="tile__label">Repeated phrases</div>
               {r.repeatedPhrases.length === 0 ? (
                 <span className="faint small">None repeated yet</span>

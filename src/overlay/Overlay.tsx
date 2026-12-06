@@ -11,12 +11,20 @@ export function Overlay() {
   const levelRef = useRef(0);
 
   useEffect(() => {
-    let unsub = () => {};
+    let unsub: (() => void) | null = null;
+    let disposed = false;
     onSessionUpdate((s) => {
       levelRef.current = s.state === "recording" ? s.level : 0;
       setSnap(s);
-    }).then((fn) => (unsub = fn));
-    return () => unsub();
+    }).then((fn) => {
+      // The effect can be torn down while the listener is still being registered.
+      if (disposed) fn();
+      else unsub = fn;
+    });
+    return () => {
+      disposed = true;
+      unsub?.();
+    };
   }, []);
 
   // Scroll a short level history across the bars: the waveform motif from the logo, driven by

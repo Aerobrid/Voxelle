@@ -289,3 +289,24 @@ Append-only record of non-obvious choices. Format: date — decision — why —
   are refused only when this PC uses them (the user's PC: one layout → both allowed). Ctrl+Alt
   stays refused (AltGr). Note for push-to-talk on Ctrl+Shift: Ctrl+Shift+Arrow in editors briefly
   starts and then cancels a recording (existing chord rule).
+
+## 2026-12-06 — Audit: fix bugs without changing features
+- The user asked for a production-readiness audit with no features added or removed. Bugs that
+  produced wrong results, crashes, hangs or unsafe behavior were fixed (list in
+  feature-status.md "2026-12-06 audit fixes"). Anything whose fix would change what a control does
+  was recorded instead of changed:
+  - MCP writes: `--mcp-allow-writes` and the "Allow vocabulary writes via MCP" toggle let
+    `save_vocabulary_word` run without a per-call approval. The writes are limited to Word Coach
+    entries, and the toggle is off by default. Kept; revisit if MCP gains any broader write tool.
+  - Model downloads ignore `offline_mode`. The offline toggle is not in the UI and defaults to on,
+    so honoring it would make the consented download button always fail. The explicit consent
+    dialog stays the opt-in for this one network use. Downloads are still limited to the
+    Hugging Face allowlist over HTTPS, with pinned size + SHA-256.
+- Lock order is now a rule: `asr` before `settings`; never wait on `asr` while holding `settings`.
+- Ambiguous fillers ("um", "er", "ah", "ahh") are removed only when the speech is English (or the
+  language is unknown); unambiguous ones ("uh", "umm", "hmm", "erm", …) in every language.
+- A model download is replaced atomically by rename instead of delete-then-rename. Only one
+  download runs at a time.
+- Test fixtures used the reference app's product name as a sample dictionary term. Replaced with
+  a neutral name. Earlier commit messages still contain it; rewriting published history was left
+  to the owner.

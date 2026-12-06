@@ -132,3 +132,49 @@ jarring); dropdowns opened as square OS lists; errors were small red text; wante
   option, flips upward near the window edge.
 - **Developer numbers off Home:** timings and the slow-mic note moved to a Stats page; Home keeps
   words, dictations and words-per-minute today.
+
+## v3 (2026-12-06) — "graphite"
+User feedback on v2.1: liked the layout, but it still read as generated — the blue→violet gradient
+on primary buttons (e.g. "Discover words"), glowing card hovers, the tinted hero box, and
+all-caps tracked labels everywhere. v3 keeps every screen, control and behavior, and changes only
+the finish. Same logo-derived hue (~228°), much lower saturation; color is now rare and meaningful.
+
+**Principles**
+1. **No decorative gradients.** Buttons, nav markers, the hero and the orb ring are solid. The only
+   colored motion is the recording ring (red) and the processing arc (accent).
+2. **Primary = solid indigo.** The one primary action per area is a solid, low-key indigo from the
+   logo hue with light text (see v3.1). Secondary buttons are hairline-outlined; tertiary are
+   text-only. Accent is reserved for focus, links, switches, selection and "active" tags.
+3. **Sentence-case section labels.** Group and day headings are 13 px / 600 in secondary text, not
+   uppercase tracked caps.
+4. **Flatter objects.** Cards have a hairline border and no hover glow; hover only lifts the border
+   a step. Home's stats sit in one divided strip instead of three boxes. The hero has no box.
+5. **Tabs are a segmented control**, not primary buttons.
+6. **Smooth, quiet motion.** Pages fade/slide in over 180 ms; controls ease over 140–160 ms; all of
+   it off under `prefers-reduced-motion`.
+
+**Tokens** (supersede v2 where they differ)
+| Token | Value | Use |
+|---|---|---|
+| `--bg` | `#0b0d13` | Window canvas |
+| `--bg-side` | `#08090e` | Sidebar + title bar |
+| `--raised` | `#13151d` | Menus, dialogs, toasts |
+| `--surface` / `-hover` / `-strong` | white at 2.5 / 4.5 / 7 % | Cards, hover rows, active nav |
+| `--line` / `--line-strong` | white at 6 / 10 % | Hairlines, control borders |
+| `--text-1` / `-2` / `-3` | `#ecedf2` / `#a1a5b4` / `#6a6f80` | Text hierarchy |
+| `--accent` | `#8c9cff` | Focus, links, switches, selection (logo hue, desaturated) |
+| `--primary` / `--primary-line` / `--primary-ink` | `#2e3670` / `#48549e` / `#e6e9ff` | Primary button and active tab: fill / border / text |
+| `--recording` / `--success` / `--warning` / `--danger` | `#ff5a67` / `#4ccf8f` / `#f0b45a` / `#f06272` | State only |
+| radii | 6 / 10 / 14 / 999 | controls / rows + menus / cards + dialogs / pills + orb |
+
+Typography is unchanged (bundled Inter + JetBrains Mono); headings tighten to −0.02 em and the
+page title drops to 24 px. The overlay pill follows the same tokens (solid bars, no gradient).
+
+## v3.1 (2026-12-06) — feedback pass
+- **Primary button:** the off-white fill was jarring on the dark canvas. Replaced with a solid
+  indigo (`#2e3670`, hairline `#48549e`, text `#e6e9ff`) taken from the logo hue: clearly the main
+  action, but it sits in the palette instead of glowing. Still no gradient.
+- **Segmented tabs:** the selected tab uses the same indigo fill, and unselected tabs drop to
+  tertiary text, so you can always tell which view (Suggested / Saved / Speech report) is open.
+- **Spacing:** the tab row is its own toolbar with 20 px below it, so it no longer runs into the
+  filter field.

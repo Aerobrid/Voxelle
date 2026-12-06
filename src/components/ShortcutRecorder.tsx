@@ -52,8 +52,13 @@ export function ShortcutRecorder({
   const lastKeys = useRef<string | null>(null);
   const heldCodes = useRef<Set<string>>(new Set());
   const peakCodes = useRef<string[]>([]);
+  // Bumped whenever a recording ends. The DOM path and the core hook both see the same keys, and
+  // the core listener attaches asynchronously, so each handler checks it still owns the session:
+  // the first to finish saves, the other is ignored, and a dialog closed early never starts capture.
+  const session = useRef(0);
 
   const stopListening = () => {
+    session.current += 1;
     unlisten.current?.();
     unlisten.current = null;
     heldCodes.current.clear();
@@ -63,10 +68,9 @@ export function ShortcutRecorder({
   // Never leave the recorder swallowing keys if this field goes away mid-recording.
   useEffect(
     () => () => {
-      if (unlisten.current) {
-        stopListening();
-        core.cancelShortcutCapture().catch(() => {});
-      }
+      const wasListening = unlisten.current != null;
+      stopListening();
+      if (wasListening) core.cancelShortcutCapture().catch(() => {});
     },
     [],
   );
@@ -102,10 +106,12 @@ export function ShortcutRecorder({
       peakCodes.current = [];
       return;
     }
+    const mine = session.current;
 
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (session.current !== mine) return;
 
       // Escape on its own cancels recording (unless Cancel shortcut itself is being recorded)
       if (e.code === "Escape" && role !== "cancel" && heldCodes.current.size === 0) {
@@ -134,6 +140,7 @@ export function ShortcutRecorder({
     const onKeyUp = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (session.current !== mine) return;
 
       const wasHeld = heldCodes.current.has(e.code);
       heldCodes.current.delete(e.code);
@@ -167,11 +174,11 @@ export function ShortcutRecorder({
 
   const listen = async () => {
     stopListening();
+    const mine = session.current;
     lastKeys.current = null;
-    heldCodes.current.clear();
-    peakCodes.current = [];
     setPhase({ kind: "listening", live: "" });
     const off = await onShortcutCapture((u) => {
+      if (session.current !== mine) return;
       switch (u.kind) {
         case "progress":
           lastKeys.current = u.keys;
@@ -195,9 +202,14 @@ export function ShortcutRecorder({
           return;
       }
     });
+    if (session.current !== mine) {
+      off();
+      return;
+    }
     unlisten.current = off;
     try {
       await core.startShortcutCapture(role);
+      if (session.current !== mine) core.cancelShortcutCapture().catch(() => {});
     } catch (e) {
       console.warn("Global shortcut capture init:", e);
     }

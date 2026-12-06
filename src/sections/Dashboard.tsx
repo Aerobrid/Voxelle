@@ -47,12 +47,12 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
       <div className="section__head">
         <h2>Last dictation</h2>
         <span className={`outcome outcome--${result.insert.outcome}`}>
-          <span className="dot" style={{ background: "currentColor" }} />
-          {OUTCOME_TEXT[result.insert.outcome]}
+          <span className="dot dot--current" />
+          {OUTCOME_TEXT[result.insert.outcome] ?? result.insert.outcome}
         </span>
       </div>
       <div className="card">
-        {result.insert.message && <p className="muted small" style={{ margin: 0 }}>{result.insert.message}</p>}
+        {result.insert.message && <p className="muted small card__note">{result.insert.message}</p>}
         <textarea
           className="transcript-edit"
           value={text}
@@ -62,12 +62,12 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
           spellCheck
         />
         <div className="actions">
-          <button className="btn" onClick={copy}>
+          <button className="btn btn--sm" onClick={copy}>
             <IconCopy />
             {edited ? "Copy edited" : "Copy"}
           </button>
           {dirty && result.historyId && (
-            <button className="btn btn--ghost" onClick={saveEdit}>
+            <button className="btn btn--sm" onClick={saveEdit}>
               Save edit
             </button>
           )}
@@ -88,7 +88,7 @@ function LastResult({ result, onStats }: { result: DictationResult; onStats: () 
             </button>
           )}
           <span className="actions__spacer" />
-          <button className="link small" onClick={onStats}>
+          <button className="link link--quiet small" onClick={onStats}>
             Timings
           </button>
         </div>
@@ -243,12 +243,12 @@ export function Dashboard() {
         <section className="section">
           <div className="section__head">
             <h2>Recent</h2>
-            <button className="link small" onClick={() => setSection("history")}>
+            <button className="link link--quiet small" onClick={() => setSection("history")}>
               View all
             </button>
           </div>
           {historyQ.data.slice(0, 3).map((e) => (
-            <div className="entry" key={e.id} style={{ gridTemplateColumns: "64px 1fr" }}>
+            <div className="entry entry--compact" key={e.id}>
               <span className="entry__time">
                 {new Date(e.createdAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
               </span>

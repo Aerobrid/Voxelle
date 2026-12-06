@@ -32,6 +32,11 @@ use crate::storage::Store;
 
 pub const DEFAULT_MCP_PORT: u16 = 3847;
 pub const MAX_MCP_REQUEST_BYTES: usize = 64 * 1024;
+/// Request line and each header line; a client that never sends "\n" cannot grow memory.
+const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+const MAX_HTTP_HEADERS: usize = 64;
+/// A connection that stalls (slowloris) is dropped instead of holding a task forever.
+const HTTP_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MCP_TOKEN_META_KEY: &str = "mcp_token";
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -514,7 +519,11 @@ pub fn start_http(
                             let p = Arc::clone(&policy);
                             let w = Arc::clone(&allow_writes_task);
                             tokio::spawn(async move {
-                                let _ = handle_http_connection(stream, actual_port, &s, &p, &w).await;
+                                let _ = tokio::time::timeout(
+                                    HTTP_CONNECTION_TIMEOUT,
+                                    handle_http_connection(stream, actual_port, &s, &p, &w),
+                                )
+                                .await;
                             });
                         }
                         Event::Conn(Err(e)) => {
@@ -545,7 +554,7 @@ async fn handle_http_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let mut reader = BufReader::new(read_half);
 
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
+    if read_line_capped(&mut reader, &mut request_line).await? == 0 {
         return Ok(());
     }
     let parts: Vec<&str> = request_line.trim_end().split_whitespace().collect();
@@ -561,11 +570,17 @@ async fn handle_http_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let mut auth_header: Option<String> = None;
     let mut content_length: usize = 0;
 
+    let mut header_count = 0usize;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
+        let n = read_line_capped(&mut reader, &mut line).await?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HTTP_HEADERS {
+            return write_http_response(&mut write_half, 431, "Request Header Fields Too Large", None, "{\"error\":\"too many headers\"}")
+                .await;
         }
         if let Some((k, v)) = line.trim_end_matches(&['\r', '\n'][..]).split_once(':') {
             let key = k.trim().to_ascii_lowercase();
@@ -672,6 +687,17 @@ async fn handle_http_connection<S: AsyncRead + AsyncWrite + Unpin>(
             .await
         }
     }
+}
+
+async fn read_line_capped<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, out: &mut String) -> std::io::Result<usize> {
+    let n = (&mut *reader)
+        .take(MAX_HTTP_LINE_BYTES as u64 + 1)
+        .read_line(out)
+        .await?;
+    if n > MAX_HTTP_LINE_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HTTP line too long"));
+    }
+    Ok(n)
 }
 
 pub fn validate_host_header(host: Option<&str>, bound_port: u16) -> bool {
@@ -952,6 +978,26 @@ mod tests {
             client.read_to_end(&mut buf).await.unwrap();
             String::from_utf8(buf).unwrap()
         })
+    }
+
+    #[test]
+    fn http_header_lines_and_counts_are_capped() {
+        let store = seeded_store();
+        let policy = PolicyEngine::new();
+        let allow_writes = AtomicBool::new(false);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let long_line = rt.block_on(async {
+            let (mut client, server) = tokio::io::duplex(64 * 1024);
+            let req = format!("POST /mcp HTTP/1.1\r\nX-Pad: {}\r\n\r\n", "a".repeat(MAX_HTTP_LINE_BYTES + 10));
+            client.write_all(req.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            handle_http_connection(server, DEFAULT_MCP_PORT, &store, &policy, &allow_writes).await
+        });
+        assert!(long_line.is_err(), "an over-long header line must be refused");
+
+        let many = format!("POST /mcp HTTP/1.1\r\n{}\r\n", "X-A: b\r\n".repeat(MAX_HTTP_HEADERS + 1));
+        let reply = dispatch_http(DEFAULT_MCP_PORT, &store, &policy, &allow_writes, &many);
+        assert!(reply.starts_with("HTTP/1.1 431 "), "{reply}");
     }
 
     #[test]

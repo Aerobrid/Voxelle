@@ -5,7 +5,32 @@ Status vocabulary (principles.md #8): **implemented** · **experimental** · **p
 observed working by a command that was run. "experimental" = code + unit tests exist, not yet
 observed end-to-end in the running app.
 
-_Last updated: 2026-12-03 (session 7 — completed P0 remaining items + P1 local AI cleanup + P2 dictation translation + P3 Word Coach + P4 voice assistant & PolicyEngine + P5 local MCP server & UI)._
+_Last updated: 2026-12-06 (audit + hardening pass and UI v3 "graphite" restyle; see "2026-12-06 audit fixes" below). Previous: 2026-12-03 session 7 (P0 remaining items, P1–P5)._
+
+## 2026-12-06 audit fixes
+Behavior visible to the user is unchanged except where a bug produced wrong results. Evidence:
+`cargo test --lib` 146 passed / 0 failed / 2 ignored. `npm test` 32 passed. `npm run build` OK.
+None of these were exercised by a person in the running app.
+| Fix | Status | Evidence / notes |
+|---|---|---|
+| Removing a model while a model load, benchmark or dictation held the speech engine could deadlock the app (settings→asr vs asr→settings lock order) | fixed (tested by build only) | `remove_model` releases `settings` before `asr`; it and `asr_capabilities` now run off the UI thread. Lock order documented in architecture.md |
+| Benchmark loaded catalog models without the format + SHA-256 check | fixed | uses `dictation::ensure_model_loaded` |
+| Removing a model kept its "verified" flag | fixed | flag cleared on removal |
+| After a GPU load failure fell back to CPU, the model reloaded on every dictation | fixed | backend remembers the requested mode |
+| A one-character `*`/`[`/`(` segment from Whisper panicked transcription | fixed + test | `single_delimiter_segments_do_not_panic` |
+| A NUL or control character in a Dictionary term could panic transcription | fixed + test | `dictionary_hint_never_carries_nul_or_control_chars` |
+| A lone carriage return (or U+2028/U+2029) passed insertion sanitizing and was not treated as multi-line, so it could reach a terminal | fixed + test | all line breaks normalized to `\n` before strategy selection |
+| Typing that failed partway then pasted the full text (start of the text inserted twice) | fixed | partial typing now falls back to copy-only with a clear message |
+| UI Automation object released after `CoUninitialize` | fixed | interface scoped inside the COM lifetime |
+| Assistant: a reply with `}` before `{` panicked the tool-call parser | fixed + test | `reversed_braces_in_a_reply_are_plain_text_not_a_panic` |
+| Policy: UNC (`\\host\share`), device (`\\.\`, `\\?\`) and relative paths were canonicalized before the folder check (network/device probe) | fixed + tests | lexical approved-folder check first; uniform error for missing vs. forbidden paths; NTFS alternate streams refused |
+| Local LLM: redirects followed, no output cap, no overall timeout, truncated output accepted, recursive `<think>` stripping | fixed + tests | no redirects; `num_predict`/`max_tokens` 4096; 64 KB output cap; 6-minute total timeout; length-truncated or unterminated streams are errors |
+| MCP HTTP: unbounded header lines/count and no timeout | fixed + test | 8 KB line cap, 64 headers (431), 15 s per connection |
+| Model download: non-2xx (or unreadable) status accepted; old model deleted before the new one was moved in; two downloads at once possible | fixed | 2xx required; atomic replace; one download at a time in the core (the UI already allowed only one) |
+| Retention of 0 days (only from a bad settings value) would delete all history | fixed | treated as "keep forever" |
+| Filler removal deleted "um"/"er"/"ah" in non-English speech (real words in German/Portuguese); dropped the period after a sentence-final filler; "I" lowercased with auto-capitalize off | fixed + tests | `filler_removal_keeps_sentence_ends_and_respects_language`, `pronoun_i_stays_capital_without_auto_capitalize` |
+| UI: shortcut recorder could save twice or keep the core capture running after closing; late download progress left a row stuck; assistant voice prompts could start a second turn; listener leaks in title bar/overlay; LLM model dropdown showed the wrong model when the saved one wasn't listed; copy buttons had no error toast | fixed | `npm run build` + `npm test` pass; not clicked through |
+| Known and **not** changed (would change functionality) | open | MCP `--mcp-allow-writes` CLI flag and the in-app write toggle auto-approve `save_vocabulary_word` without per-call approval; model download does not consult `offline_mode` (consent is the opt-in, decisions.md 2026-12-06) |
 
 ## P0 — Reliable desktop dictation
 | Area | Feature | Status | Evidence / notes |
@@ -46,6 +71,7 @@ _Last updated: 2026-12-03 (session 7 — completed P0 remaining items + P1 local
 | 0.3 | Elevated / terminal / remote-desktop / no-focus handling | experimental | detection code + tests for rules; not exercised against real elevated app |
 | 0.4 | Settings UI (shortcuts, mic, language, GPU, history on/off, retention) | experimental | editable + validated; persisted in SQLite (tests); not yet clicked through in the app
 | 0.4 | History copy / correct / delete / clear / export; raw kept separate from edits | experimental | SQLite store, trigger makes raw_transcript immutable (tested); export to Downloads as JSON. 2026-10-15: user's real dictations appear in History (4 entries); grouped by day + search (helpers unit-tested); copy/delete buttons not yet clicked by a person
+| UI | v3 "graphite" restyle (2026-12-06): no gradients, solid indigo primary, highlighted segmented tabs in Word Coach, distinct Word Coach icon, reworded own-window copy-only message, overlay recolored; every class name kept | experimental | `npm run build` OK, class audit: every class used in TSX is styled. Not yet screenshotted in the running app |
 | UI | v2 design: frameless window + own title bar, sidebar, voice orb, grouped settings, switches | implemented | ui-direction.md v2. Real app screenshots reviewed for Home (idle + recording), History, Settings, Models, Privacy. Title bar: maximize/restore and close→tray verified via the real buttons; minimize not exercised. Shortcuts saved in canonical form (test) |
 | UI | Toasts (copy, save, shortcut confirmations), custom rounded dropdown, recorder dialog, bundled Inter + JetBrains Mono | implemented | Real app screenshots 2026-10-17: Home, Settings (aligned key fields, open dropdown flips up near the edge), dialog states, toast after a shortcut save. Select type-ahead unit-tested. History Copy toast not clicked (would overwrite the user's clipboard) |
 | UI | Stats page (this session's timings, typical stop→text/speed, per-model measured speed); slow-mic note moved here from Home | implemented (empty + model table) / experimental (per-dictation rows) | Real app: empty state + model table with the measured Turbo CPU speed. Rows appear after a dictation (not run: would record the user's mic) |
@@ -78,7 +104,7 @@ WER is identical across models (the same 3 normalization misses: "nine"→"9", "
 | Dictated text kept out of Win+V history / cloud clipboard | implemented (format flags), not independently verified |
 | Model format allowlist + SHA-256 | tested (GGML magic + pinned hashes for catalog models). Files the user adds: GGML magic + plain-file-in-folder check before every load, no hash exists — labeled "no published checksum" in the UI (decisions 2026-10-17) |
 | Network egress deny-by-default via single module | tested | `src-tauri/src/net/mod.rs` (`guard_url` allows loopback HTTP even when offline, blocks non-allowlisted / insecure remote URLs; 4 unit tests pass) |
-| Path canonicalize + allowlist (tools) | tested | `policy::resolve_approved_path` canonicalizes paths and rejects traversal, `.ssh`/`.env`/`voxelle.db`, and forbidden roots (unit + red-team tests pass) |
+| Path canonicalize + allowlist (tools) | tested | `policy::resolve_approved_path` checks the path lexically against approved folders before any filesystem access (refuses UNC, device, relative and alternate-stream paths), then canonicalizes and rejects traversal, `.ssh`/`.env`/`voxelle.db`, and forbidden roots (unit + red-team tests pass, 2026-12-06) |
 | Policy engine deny-by-default | tested | `src-tauri/src/policy/mod.rs` (`PolicyEngine` schemas, risk tiers, single-use arg-hash-bound approval tokens, 32 KB output cap, 5-call limit, SQLite `policy_audit_log`) |
 | Red-team injection fixtures + malicious mock model | tested | `assistant::red_team_tests` passes (prompt injections + self-approval spoofing blocked against `MaliciousMockModel`) |
 

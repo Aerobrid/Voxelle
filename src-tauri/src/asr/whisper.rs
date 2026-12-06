@@ -22,6 +22,9 @@ struct Loaded {
     path: PathBuf,
     // Reused across calls: allocating compute buffers per utterance costs latency (esp. on GPU).
     state: WhisperState,
+    /// What the caller asked for; differs from `gpu_active` after a CPU fallback, and keeps
+    /// later loads from retrying the failing GPU (and reloading the model) on every dictation.
+    gpu_requested: bool,
     gpu_active: bool,
     multilingual: bool,
 }
@@ -93,7 +96,7 @@ impl SpeechBackend for WhisperBackend {
         if self
             .loaded
             .as_ref()
-            .is_some_and(|l| l.path == model_path && l.gpu_active == (opts.use_gpu && GPU_COMPILED))
+            .is_some_and(|l| l.path == model_path && l.gpu_requested == (opts.use_gpu && GPU_COMPILED))
         {
             return Ok(());
         }
@@ -123,6 +126,7 @@ impl SpeechBackend for WhisperBackend {
         self.loaded = Some(Loaded {
             path: model_path.to_path_buf(),
             state,
+            gpu_requested: want_gpu,
             gpu_active,
             multilingual,
         });
@@ -219,11 +223,18 @@ impl SpeechBackend for WhisperBackend {
     }
 
     fn set_dictionary_hint(&mut self, hint: Option<&str>) {
-        self.dictionary_hint = hint
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        self.dictionary_hint = hint.map(clean_hint).filter(|s| !s.is_empty());
     }
+}
+
+/// The prompt crosses into C as a NUL-terminated string (whisper-rs panics on an interior NUL),
+/// so control characters from user dictionary terms are replaced with spaces.
+fn clean_hint(hint: &str) -> String {
+    hint.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -238,6 +249,15 @@ mod tests {
         assert!(!valid_language("EN"));
         assert!(!valid_language("en\0"));
         assert!(!valid_language("en-us-xx"));
+    }
+
+    #[test]
+    fn dictionary_hint_never_carries_nul_or_control_chars() {
+        let mut b = WhisperBackend::new();
+        b.set_dictionary_hint(Some(" Voxelle\0Kubernetes\n "));
+        assert_eq!(b.dictionary_hint.as_deref(), Some("Voxelle Kubernetes"));
+        b.set_dictionary_hint(Some("\0\n"));
+        assert_eq!(b.dictionary_hint, None);
     }
 
     #[test]

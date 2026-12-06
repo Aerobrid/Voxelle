@@ -239,23 +239,79 @@ pub fn resolve_approved_path(
     if approved_roots.is_empty() {
         return Err("no folders or files have been approved in Assistant & MCP".into());
     }
-    let canon = std::fs::canonicalize(requested)
-        .map_err(|_| "file does not exist or cannot be resolved".to_string())?;
-    if !canon.is_file() {
-        return Err("path is not a regular file".into());
+    // The path is model-chosen. Resolving it touches the OS (a UNC or WebDAV path makes Windows
+    // contact that host), so it must lexically sit inside an approved root before any I/O, and
+    // every refusal reads the same so the model cannot probe which files exist.
+    const DENIED: &str = "path is not inside an approved folder or file, or cannot be read";
+    let lexical = lexical_normalize(Path::new(requested.trim())).ok_or(DENIED)?;
+    if !approved_roots.iter().any(|root| {
+        lexical_normalize(Path::new(root.trim())).is_some_and(|r| lexically_within(&lexical, &r))
+    }) {
+        return Err(DENIED.into());
     }
+    let canon = std::fs::canonicalize(&lexical).map_err(|_| DENIED.to_string())?;
     if is_forbidden_path(&canon, forbidden_roots) {
-        return Err("access to sensitive/app files is forbidden".into());
+        return Err(DENIED.into());
     }
     let inside = approved_roots.iter().any(|root| {
-        std::fs::canonicalize(root)
+        std::fs::canonicalize(root.trim())
             .map(|r| (r.is_dir() && canon.starts_with(&r)) || (r.is_file() && canon == r))
             .unwrap_or(false)
     });
     if !inside {
-        return Err("path is outside user-approved folders or files".into());
+        return Err(DENIED.into());
+    }
+    if !canon.is_file() {
+        return Err("path is not a regular file".into());
     }
     Ok(canon)
+}
+
+/// Resolve `.` and `..` without touching the filesystem. Only absolute paths are accepted;
+/// device and verbatim prefixes (`\\.\`, `\\?\`) and NTFS alternate streams (`file:stream`) are
+/// refused.
+fn lexical_normalize(p: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let raw = p.to_string_lossy();
+    if raw.starts_with(r"\\.\") || raw.starts_with(r"\\?\") || raw.starts_with("//./") || raw.starts_with("//?/") {
+        return None;
+    }
+    if !p.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut depth = 0usize;
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return None;
+                }
+                out.pop();
+                depth -= 1;
+            }
+            Component::Normal(s) => {
+                if s.to_string_lossy().contains(':') {
+                    return None;
+                }
+                out.push(s);
+                depth += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `path` equals `root` or lies under it, compared component-wise (case-insensitively on Windows).
+fn lexically_within(path: &Path, root: &Path) -> bool {
+    let key = |c: std::path::Component| {
+        let s = c.as_os_str().to_string_lossy().replace('/', "\\");
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    let mut p = path.components();
+    root.components().all(|rc| p.next().map(key) == Some(key(rc)))
 }
 
 /// Validate a user-entered folder or file path before adding it to `approved_folders`.
@@ -382,6 +438,26 @@ mod tests {
         let file_roots = vec![linked_file.display().to_string()];
         assert!(resolve_approved_path(&linked_file.display().to_string(), &file_roots, &[]).is_ok());
         assert!(resolve_approved_path(&sibling_file.display().to_string(), &file_roots, &[]).is_err());
+
+        // Network, device, relative and alternate-stream paths are refused before any I/O.
+        for bad in [
+            r"\\evil.test\share\x.txt",
+            "//evil.test/share/x.txt",
+            r"\\?\UNC\evil.test\share\x.txt",
+            r"\\.\pipe\voxelle",
+            "notes.txt",
+        ] {
+            let err = resolve_approved_path(bad, &roots, &[]).unwrap_err();
+            assert!(err.contains("not inside an approved"), "{bad}: {err}");
+        }
+        let stream = format!("{}:secret", good_file.display());
+        assert!(resolve_approved_path(&stream, &roots, &[]).is_err());
+        // Missing and outside files give the same answer (no existence oracle).
+        let missing = approved.join("missing.txt").display().to_string();
+        assert_eq!(
+            resolve_approved_path(&missing, &roots, &[]),
+            resolve_approved_path(&escape.display().to_string(), &roots, &[])
+        );
 
         // Validation rejects nonexistent paths ("cc") and sensitive files, accepts valid ones.
         assert!(validate_approved_entry("cc", &[]).is_err());

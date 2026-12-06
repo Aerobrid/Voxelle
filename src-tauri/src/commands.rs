@@ -132,9 +132,14 @@ pub async fn verify_model(app: AppHandle, id: String) -> Result<bool, String> {
     .await
 }
 
+/// Off the UI thread: `asr` stays locked for a whole transcription, model load or benchmark.
 #[tauri::command]
-pub fn asr_capabilities(state: State<AppState>) -> Capabilities {
-    state.asr.lock().unwrap().capabilities()
+pub async fn asr_capabilities(app: AppHandle) -> Result<Capabilities, String> {
+    blocking(move || {
+        use tauri::Manager;
+        Ok(app.state::<AppState>().asr.lock().unwrap().capabilities())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -295,6 +300,20 @@ pub async fn download_model(app: AppHandle, id: String, consent: bool) -> Result
         use tauri::{Emitter, Manager};
         let state = app.state::<AppState>();
         let entry = catalog_entry(&id).ok_or_else(|| format!("Unknown catalog model: {id}"))?;
+        if state
+            .download_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("Another model is already downloading. Wait for it to finish or cancel it.".into());
+        }
+        struct ActiveGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for ActiveGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _active = ActiveGuard(&state.download_active);
         let dest = models::model_path(&state.model_dir(), entry);
         let url = format!("{}{}", models::MODEL_SOURCE_BASE, entry.file_name);
         state.download_cancel.store(false, Ordering::SeqCst);
@@ -340,17 +359,32 @@ pub fn cancel_model_download(state: State<AppState>) {
     state.download_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Lock order is always `asr` before `settings` (model loading reads the model folder from
+/// settings while holding `asr`), so this never holds `settings` while waiting for `asr`. It runs
+/// off the UI thread because `asr` can be busy for a whole transcription or benchmark.
 #[tauri::command]
-pub fn remove_model(state: State<AppState>, id: String) -> Result<(), String> {
-    {
-        let mut s = state.settings.lock().unwrap();
-        if s.selected_speech_model_id.as_deref() == Some(id.as_str()) {
-            s.selected_speech_model_id = None;
-            state.save_settings(&s)?;
+pub async fn remove_model(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let was_selected = {
+            let mut s = state.settings.lock().unwrap();
+            let selected = s.selected_speech_model_id.as_deref() == Some(id.as_str());
+            if selected {
+                s.selected_speech_model_id = None;
+                state.save_settings(&s)?;
+            }
+            selected
+        };
+        if was_selected {
             state.asr.lock().unwrap().unload();
         }
-    }
-    models::remove_model_file(&state.model_dir(), &id)
+        models::remove_model_file(&state.model_dir(), &id)?;
+        // A file dropped in later under the same name must be verified again before loading.
+        state.update_facts(&id, |f| f.integrity_verified = false);
+        Ok(())
+    })
+    .await
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -400,12 +434,8 @@ pub async fn benchmark_models(app: AppHandle) -> Result<BenchmarkReport, String>
         let mut results = Vec::new();
         let mut asr = state.asr.lock().unwrap();
         for m in &installed {
-            let Some(path) = models::resolve_path(&dir, &m.id) else { continue };
-            let opts = crate::asr::LoadOptions {
-                use_gpu,
-                threads: crate::asr::default_threads(),
-            };
-            if asr.load(&path, &opts).is_err() {
+            // Same format + checksum gate as dictation before the native loader sees the file.
+            if crate::dictation::ensure_model_loaded(&state, asr.as_mut(), Some(&m.id), use_gpu).is_err() {
                 continue;
             }
             let gpu = asr.capabilities().gpu_active;

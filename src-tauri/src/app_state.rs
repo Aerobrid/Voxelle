@@ -45,6 +45,8 @@ pub struct AppState {
     pub last_start_latency_ms: AtomicU64,
     pub last_mic_was_ready: AtomicBool,
     pub download_cancel: AtomicBool,
+    /// One download at a time: two would share `download_cancel` and could write the same file.
+    pub download_active: AtomicBool,
     pub llm_cancel: CancelToken,
     pub policy: Arc<crate::policy::PolicyEngine>,
     pub forbidden_roots: Vec<PathBuf>,
@@ -111,6 +113,7 @@ impl AppState {
             last_start_latency_ms: AtomicU64::new(0),
             last_mic_was_ready: AtomicBool::new(false),
             download_cancel: AtomicBool::new(false),
+            download_active: AtomicBool::new(false),
             llm_cancel: CancelToken::default(),
             policy: Arc::new(crate::policy::PolicyEngine::new()),
             forbidden_roots,
@@ -161,7 +164,9 @@ impl AppState {
 
     /// Apply the retention setting (no-op when "keep forever").
     pub fn apply_retention(&self) {
-        let days = self.settings.lock().unwrap().retention_days;
+        // 0 is never offered in the UI; from a hand-edited or bad settings value it would wipe
+        // all history, so it is treated like "keep forever".
+        let days = self.settings.lock().unwrap().retention_days.filter(|d| *d > 0);
         if let Some(d) = days {
             let _ = self.store.purge_older_than(d, chrono::Utc::now());
         }

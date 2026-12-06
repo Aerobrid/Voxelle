@@ -52,7 +52,12 @@ impl TextInserter for WindowsInserter {
         match strategy {
             Strategy::Type => match type_unicode(text) {
                 Ok(()) => inserted("typed"),
-                Err(e) => paste_or_copy(text, Some(e)),
+                // Pasting after a partial burst would insert the start of the text twice.
+                Err(TypeError { partial: true, .. }) => copy_only(
+                    text,
+                    "Typing stopped partway (the app stopped accepting keys). The full text was copied; undo the partial text and paste.",
+                ),
+                Err(TypeError { reason, .. }) => paste_or_copy(text, Some(reason)),
             },
             Strategy::Paste => paste_or_copy(text, None),
             Strategy::CopyOnly(reason) => copy_only(text, &reason),
@@ -217,20 +222,33 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
     }
 }
 
+struct TypeError {
+    /// Some keystrokes already reached the target.
+    partial: bool,
+    reason: String,
+}
+
 /// Type text as Unicode key events (UTF-16 units, so surrogate pairs work). Newlines never reach
 /// here (multi-line text is pasted), so no Enter key is ever synthesized.
-fn type_unicode(text: &str) -> Result<(), String> {
+fn type_unicode(text: &str) -> Result<(), TypeError> {
     let mut inputs = Vec::with_capacity(text.len() * 2);
     for unit in text.encode_utf16() {
         if unit == '\n' as u16 || unit == '\r' as u16 {
-            return Err("line breaks are never typed".into());
+            return Err(TypeError { partial: false, reason: "line breaks are never typed".into() });
         }
         inputs.push(key(0, unit, KEYEVENTF_UNICODE));
         inputs.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
     }
     // Chunk so very long bursts don't overflow slow apps' input queues.
-    for chunk in inputs.chunks(200) {
-        send(chunk)?;
+    for (i, chunk) in inputs.chunks(200).enumerate() {
+        // SAFETY: `chunk` is a valid slice of INPUT structs for the duration of the call.
+        let sent = unsafe { SendInput(chunk.len() as u32, chunk.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != chunk.len() {
+            return Err(TypeError {
+                partial: i > 0 || sent > 0,
+                reason: format!("Windows accepted {sent} of {} key events", chunk.len()),
+            });
+        }
         sleep(Duration::from_millis(2));
     }
     Ok(())
@@ -411,8 +429,11 @@ fn with_uia<T>(f: impl FnOnce(&windows::Win32::UI::Accessibility::IUIAutomation)
 
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let out = f(&uia);
+        // The interface must be released before CoUninitialize, so it lives only in this closure.
+        let out = (|| {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            f(&uia)
+        })();
         if init.is_ok() {
             CoUninitialize();
         }

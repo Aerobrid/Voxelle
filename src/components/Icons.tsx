@@ -132,10 +132,11 @@ export const IconTranslate = () => (
   </Icon>
 );
 
+/** Word Coach = a lightbulb (suggestions), kept distinct from Dictionary's book. */
 export const IconVocab = () => (
   <Icon>
-    <path d="M5 4.5h9a2.5 2.5 0 0 1 2.5 2.5v12.5l-4-2.5-4 2.5-3.5-2.5V4.5z" />
-    <path d="M8.5 9h5M8.5 12.5h3.5" />
+    <path d="M12 3.5a5.5 5.5 0 0 0-3.3 9.9c.7.5 1.05 1.2 1.05 2V16h4.5v-.6c0-.8.35-1.5 1.05-2A5.5 5.5 0 0 0 12 3.5z" />
+    <path d="M9.75 18.5h4.5M10.75 21h2.5" />
   </Icon>
 );
 

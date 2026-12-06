@@ -6,11 +6,13 @@ pub struct CleanupOptions {
     pub punctuation: bool,
     pub auto_capitalize: bool,
     pub remove_filler_words: bool,
+    /// The speech is English (or its language is unknown). Some fillers are real words elsewhere.
+    pub english: bool,
 }
 
-const FILLERS: &[&str] = &[
-    "uh", "uhh", "uhhh", "um", "umm", "ummm", "erm", "er", "ah", "ahh", "hmm", "hmmm",
-];
+const FILLERS: &[&str] = &["uh", "uhh", "uhhh", "umm", "ummm", "erm", "hmm", "hmmm"];
+/// Fillers in English that are real words in other languages (German "er", "um"; Portuguese "um").
+const ENGLISH_ONLY_FILLERS: &[&str] = &["um", "er", "ah", "ahh"];
 
 /// Apply P0 deterministic cleanup rules. The caller keeps the raw transcript intact and stores
 /// any modified output separately.
@@ -21,7 +23,7 @@ pub fn apply(raw: &str, opts: CleanupOptions) -> String {
     }
 
     if opts.remove_filler_words {
-        text = strip_fillers(&text);
+        text = strip_fillers(&text, opts.english);
     }
 
     if !opts.punctuation {
@@ -38,17 +40,26 @@ pub fn apply(raw: &str, opts: CleanupOptions) -> String {
     text
 }
 
-fn strip_fillers(input: &str) -> String {
-    let mut out = Vec::new();
+fn strip_fillers(input: &str, english: bool) -> String {
+    let mut out: Vec<String> = Vec::new();
     let mut prev_ended_sentence = true;
     for token in input.split_whitespace() {
         let trimmed_start = token.trim_start_matches(['"', '\'', '(', '[']);
         let core = trimmed_start.trim_end_matches([',', '.', ';', ':', '!', '?', '"', '\'', ')', ']']);
         let lower = core.to_ascii_lowercase();
-        let is_filler = !core.is_empty() && FILLERS.contains(&lower.as_str());
+        let is_filler = !core.is_empty()
+            && (FILLERS.contains(&lower.as_str()) || english && ENGLISH_ONLY_FILLERS.contains(&lower.as_str()));
         if is_filler {
-            if token.ends_with(['.', '!', '?']) {
+            if let Some(end) = token.chars().rev().find(|c| matches!(c, '.' | '!' | '?')) {
                 prev_ended_sentence = true;
+                // "Hello, um." keeps its sentence end: "Hello."
+                if let Some(last) = out.last_mut() {
+                    let kept = last.trim_end_matches([',', ';', ':']).len();
+                    last.truncate(kept);
+                    if !last.ends_with(['.', '!', '?']) {
+                        last.push(end);
+                    }
+                }
             }
             continue;
         }
@@ -82,9 +93,11 @@ fn lowercase_leading(input: &str) -> String {
         return String::new();
     };
     let rest: String = chars.collect();
-    // Preserve acronyms like "API" or "NASA".
-    let next_upper = rest.chars().next().is_some_and(|c| c.is_uppercase());
-    if first.is_uppercase() && !next_upper {
+    // Preserve acronyms like "API" or "NASA", and the pronoun "I" ("I", "I'm", "I'll").
+    let next = rest.chars().next();
+    let next_upper = next.is_some_and(|c| c.is_uppercase());
+    let pronoun_i = first == 'I' && !next.is_some_and(|c| c.is_alphanumeric());
+    if first.is_uppercase() && !next_upper && !pronoun_i {
         let mut s = first.to_lowercase().to_string();
         s.push_str(&rest);
         s
@@ -323,7 +336,24 @@ mod tests {
             punctuation: true,
             auto_capitalize: true,
             remove_filler_words: false,
+            english: true,
         }
+    }
+
+    #[test]
+    fn filler_removal_keeps_sentence_ends_and_respects_language() {
+        let en = CleanupOptions { remove_filler_words: true, ..default_opts() };
+        assert_eq!(apply("I think so, um. Next one.", en), "I think so. Next one.");
+        let de = CleanupOptions { english: false, ..en };
+        assert_eq!(apply("Er kommt um fünf, uh, Uhr.", de), "Er kommt um fünf, Uhr.");
+    }
+
+    #[test]
+    fn pronoun_i_stays_capital_without_auto_capitalize() {
+        let opts = CleanupOptions { auto_capitalize: false, ..default_opts() };
+        assert_eq!(apply("I think so.", opts), "I think so.");
+        assert_eq!(apply("I'm here.", opts), "I'm here.");
+        assert_eq!(apply("It works.", opts), "it works.");
     }
 
     #[test]
@@ -347,6 +377,7 @@ mod tests {
             punctuation: false,
             auto_capitalize: false,
             remove_filler_words: false,
+            english: true,
         };
         assert_eq!(apply("Hello world.", opts), "hello world");
         assert_eq!(apply("NASA launches.", opts), "NASA launches");
@@ -355,13 +386,13 @@ mod tests {
     #[test]
     fn dictionary_fixes_spellings_and_spoken_aliases() {
         let rules = vec![
-            DictionaryRule { spoken: "".into(), term: "Wispr Flow".into() },
+            DictionaryRule { spoken: "".into(), term: "Acme Cloud".into() },
             DictionaryRule { spoken: "".into(), term: "Raj Patel".into() },
             DictionaryRule { spoken: "btw".into(), term: "by the way".into() },
         ];
         assert_eq!(
-            apply_dictionary("Btw, raj patel uses wispr-flow every day.", &rules),
-            "By the way, Raj Patel uses Wispr Flow every day."
+            apply_dictionary("Btw, raj patel uses acme-cloud every day.", &rules),
+            "By the way, Raj Patel uses Acme Cloud every day."
         );
         // Never corrupt substrings inside unrelated words.
         assert_eq!(

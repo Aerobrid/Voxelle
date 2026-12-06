@@ -49,12 +49,17 @@ impl InsertResult {
 
 /// Remove control characters (keep normal whitespace) and strip any trailing newline so insertion
 /// can never submit a form/line. Used by every inserter before touching the OS.
+/// Every line break (CRLF, lone CR, U+2028/U+2029) becomes `\n`, so the terminal multi-line rule
+/// in `choose_strategy` sees it: a lone `\r` pasted into a shell would run the line.
 pub fn sanitize_for_insertion(text: &str) -> String {
-    let cleaned: String = text
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+    let cleaned: String = normalized
         .chars()
-        .filter(|c| !c.is_control() || *c == '\t' || *c == '\n' || *c == '\r')
+        .filter(|c| !c.is_control() || *c == '\t' || *c == '\n')
         .collect();
-    cleaned.trim_end_matches(['\n', '\r']).to_string()
+    cleaned.trim_end().to_string()
 }
 
 pub trait TextInserter: Send {
@@ -119,7 +124,7 @@ pub fn choose_strategy(text: &str, target: &Target) -> Strategy {
         }
         TargetKind::OwnWindow => {
             return Strategy::CopyOnly(
-                "Voxelle itself had focus, so the text was copied. Focus the target app before dictating.".into(),
+                "Voxelle was the active window. Click where you want the text, then dictate.".into(),
             )
         }
         TargetKind::SecureField => {
@@ -167,6 +172,15 @@ mod tests {
         assert_eq!(sanitize_for_insertion("done\n"), "done");
         assert_eq!(sanitize_for_insertion("done\r\n"), "done");
         assert_eq!(sanitize_for_insertion("done\n\n"), "done");
+        assert_eq!(sanitize_for_insertion("done\n "), "done");
+    }
+
+    #[test]
+    fn lone_carriage_returns_become_line_breaks_and_stay_out_of_terminals() {
+        let clean = sanitize_for_insertion("ls\rrm -rf x");
+        assert_eq!(clean, "ls\nrm -rf x");
+        assert!(matches!(choose_strategy(&clean, &target(TargetKind::Terminal)), Strategy::CopyOnly(_)));
+        assert_eq!(sanitize_for_insertion("a\u{2028}b"), "a\nb");
     }
 
     #[test]

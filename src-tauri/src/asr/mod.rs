@@ -109,7 +109,8 @@ pub fn join_segments<'a>(segments: impl IntoIterator<Item = &'a str>) -> String 
 }
 
 fn is_annotation(s: &str) -> bool {
-    let wrapped = |open: char, close: char| s.starts_with(open) && s.ends_with(close);
+    // A single "*" both starts and ends with '*'; it needs two ASCII delimiters to slice safely.
+    let wrapped = |open: char, close: char| s.len() >= 2 && s.starts_with(open) && s.ends_with(close);
     (wrapped('[', ']') || wrapped('(', ')') || wrapped('*', '*')) && !s[1..s.len() - 1].contains(['[', '(', ']', ')'])
 }
 
@@ -127,6 +128,12 @@ mod tests {
         assert_eq!(join_segments(["[BLANK_AUDIO]"]), "");
         assert_eq!(join_segments([" (music)", " Okay."]), "Okay.");
         assert_eq!(join_segments(["*silence*"]), "");
+    }
+
+    #[test]
+    fn single_delimiter_segments_do_not_panic() {
+        assert_eq!(join_segments(["*"]), "*");
+        assert_eq!(join_segments(["[", "a"]), "[ a");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { core, onModelDownloadProgress } from "../ipc/bridge";
 import type { BenchmarkReport, DownloadProgress, ModelInfo } from "../ipc/types";
 import { errorText, useCore } from "../state/useCore";
@@ -148,11 +148,15 @@ export function ModelManager() {
   const [benchBusy, setBenchBusy] = useState(false);
   const [benchReport, setBenchReport] = useState<BenchmarkReport | null>(null);
 
+  // Progress events can arrive after the download call has settled; applying one then would leave
+  // the row stuck on "downloading", so only the active download's events count.
+  const activeDownload = useRef<string | null>(null);
+
   useEffect(() => {
     let disposed = false;
     let unsub: (() => void) | undefined;
     onModelDownloadProgress((p) => {
-      if (!disposed) setDownloading(p);
+      if (!disposed && activeDownload.current === p.id) setDownloading(p);
     }).then((fn) => {
       if (disposed) fn();
       else unsub = fn;
@@ -179,14 +183,17 @@ export function ModelManager() {
 
   const startDownload = (m: ModelInfo) => {
     setConsentModel(null);
+    activeDownload.current = m.id;
     setDownloading({ id: m.id, downloadedBytes: 0, totalBytes: m.sizeBytes });
     core.downloadModel(m.id, true).then(
       () => {
+        activeDownload.current = null;
         setDownloading(null);
         toast(`Installed ${m.name}`);
         reload();
       },
       (err) => {
+        activeDownload.current = null;
         setDownloading(null);
         toast(errorText(err), "error");
       },

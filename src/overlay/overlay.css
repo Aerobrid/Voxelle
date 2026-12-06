@@ -22,9 +22,9 @@ body.overlay-body,
   height: 36px;
   padding: 0 14px 0 12px;
   border-radius: 999px;
-  background: rgba(16, 20, 39, 0.94);
-  border: 1px solid #2c3560;
-  color: #f4f6ff;
+  background: rgba(19, 21, 29, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #ecedf2;
   font-size: 13px;
   font-weight: 500;
 }
@@ -38,15 +38,15 @@ body.overlay-body,
   width: 3px;
   height: 20px;
   border-radius: 2px;
-  background: linear-gradient(180deg, #5b8cff, #8a7cff);
+  background: #8c9cff;
   transform-origin: center;
   transition: transform 60ms linear;
 }
 .pill--recording {
-  border-color: #ff4d5e;
+  border-color: #ff5466;
 }
 .pill--recording .pill__bar {
-  background: linear-gradient(180deg, #ff4d5e, #8a7cff);
+  background: #ff6b7a;
 }
 /* Recording requested but the mic has not delivered audio yet: amber, not "live" red. */
 .pill--recording.pill--warming {
@@ -59,7 +59,7 @@ body.overlay-body,
   border-color: #3dd68c;
 }
 .pill__time {
-  color: #aeb6d6;
+  color: #a1a5b4;
   font-variant-numeric: tabular-nums;
 }
 @media (prefers-reduced-motion: reduce) {

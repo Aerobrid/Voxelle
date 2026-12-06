@@ -20,12 +20,20 @@ export function TitleBar() {
 
   useEffect(() => {
     if (!isTauri()) return;
-    let unlisten = () => {};
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
     win().then(async (w) => {
+      if (disposed) return;
       setMaximized(await w.isMaximized());
-      unlisten = await w.onResized(async () => setMaximized(await w.isMaximized()));
+      const off = await w.onResized(async () => setMaximized(await w.isMaximized()));
+      // The effect can be torn down while the listener is still being registered.
+      if (disposed) off();
+      else unlisten = off;
     });
-    return () => unlisten();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   return (

@@ -51,6 +51,8 @@ Every HTTP request must:
 - Send a loopback `Host` header (`127.0.0.1:<port>` or `localhost:<port>`) — other hosts are rejected (`403 Forbidden`) to block DNS rebinding
 - Send either no `Origin` header or a loopback `http://127.0.0.1` / `http://localhost` origin (wildcard CORS is never enabled)
 - Include `Authorization: Bearer <token>` (`401 Unauthorized` otherwise)
+- Stay within the limits: body up to 64 KB (`413`), each header line up to 8 KB, at most 64
+  headers (`431`), and the whole request answered within 15 seconds (slower connections are closed)
 
 ### Quick Check (`curl`)
 

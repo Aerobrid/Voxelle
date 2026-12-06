@@ -229,7 +229,11 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
               label="LLM model"
               value={s.llmModel}
               onChange={(v) => save({ llmModel: v })}
-              options={llmStatus.models.map((m) => ({ value: m, label: m }))}
+              // Keep a saved model the server no longer lists visible instead of showing another.
+              options={(s.llmModel && !llmStatus.models.includes(s.llmModel)
+                ? [s.llmModel, ...llmStatus.models]
+                : llmStatus.models
+              ).map((m) => ({ value: m, label: m }))}
             />
           ) : (
             <input
