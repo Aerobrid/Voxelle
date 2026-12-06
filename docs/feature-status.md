@@ -39,6 +39,7 @@ None of these were exercised by a person in the running app.
 | Assistant system prompt omitted the `get_word_details` tool | fixed | tool listed |
 | LLM total timeout 6 minutes cut off slow local models (regressed commit e074470's intent) | changed | 15 minutes; read timeout still 180 s between chunks |
 | WordNet 3.0 and wordfreq data bundled without attribution | fixed | NOTICE + dependencies.md "Bundled data" |
+| Readability: hint text below 4.5:1 contrast; 10.5px "soon" tag; jargon in a few hints (internal tool name, header names) | fixed (build only) | `--text-3` #6a6f80 → #7a7f91 (~4.9:1 on `--bg`); tag 11.5px; plain-language hints on Assistant MCP rows, Auto-cleanup, Word Coach intro |
 | Known and **not** changed (would change functionality) | open | MCP `--mcp-allow-writes` CLI flag and the in-app write toggle auto-approve `save_vocabulary_word` without per-call approval; model download does not consult `offline_mode` (consent is the opt-in, decisions.md 2026-12-06) |
 
 ## P0 — Reliable desktop dictation

@@ -161,7 +161,7 @@ the finish. Same logo-derived hue (~228°), much lower saturation; color is now 
 | `--raised` | `#13151d` | Menus, dialogs, toasts |
 | `--surface` / `-hover` / `-strong` | white at 2.5 / 4.5 / 7 % | Cards, hover rows, active nav |
 | `--line` / `--line-strong` | white at 6 / 10 % | Hairlines, control borders |
-| `--text-1` / `-2` / `-3` | `#ecedf2` / `#a1a5b4` / `#6a6f80` | Text hierarchy |
+| `--text-1` / `-2` / `-3` | `#ecedf2` / `#a1a5b4` / `#7a7f91` | Text hierarchy (`-3` is ≥ 4.5:1 on `--bg` for small hint text) |
 | `--accent` | `#8c9cff` | Focus, links, switches, selection (logo hue, desaturated) |
 | `--primary` / `--primary-line` / `--primary-ink` | `#2e3670` / `#48549e` / `#e6e9ff` | Primary button and active tab: fill / border / text |
 | `--recording` / `--success` / `--warning` / `--danger` | `#ff5a67` / `#4ccf8f` / `#f0b45a` / `#f06272` | State only |

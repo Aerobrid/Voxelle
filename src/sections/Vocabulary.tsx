@@ -153,7 +153,7 @@ export function Vocabulary() {
       <div className="page__head row-between">
         <div>
           <h1>Word Coach</h1>
-          <p className="sub">Fresh words drawn from your dictations, plus a few for general practice. A local model can add usage examples.</p>
+          <p className="sub">New words from your dictations plus a few for practice, with optional examples from a local AI model.</p>
         </div>
         <div className="actions">
           <button className="btn btn--primary" disabled={busy || !s || s.vocabPaused} onClick={discover}>

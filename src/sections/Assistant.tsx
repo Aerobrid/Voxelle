@@ -384,7 +384,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
             <span className="field__label">
               <span>Loopback HTTP server</span>
               <span className="field__hint">
-                Binds strictly to 127.0.0.1 with Host, Origin, and Bearer token checks
+                Only reachable from this computer, and requires the access token
               </span>
             </span>
             <span className="field__control">
@@ -424,7 +424,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
           <div className="field">
             <span className="field__label">
               <span>Bearer token</span>
-              <span className="field__hint">Required in Authorization header for HTTP requests</span>
+              <span className="field__hint">Paste this into the tool you're connecting</span>
             </span>
             <span className="field__control">
               <code style={{ fontSize: 12, wordBreak: "break-all" }}>
@@ -470,7 +470,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
           <div className="field">
             <span className="field__label">
               <span>Allow vocabulary writes via MCP</span>
-              <span className="field__hint">Allows save_vocabulary_word when off MCP is read-only</span>
+              <span className="field__hint">Let connected tools save words to Word Coach. Off = read-only.</span>
             </span>
             <span className="field__control">
               <Switch
