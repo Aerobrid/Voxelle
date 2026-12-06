@@ -313,7 +313,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
         </div>
         <div className="card">
           <div className="field__hint" style={{ marginBottom: 10 }}>
-            Only explicitly listed folders and files can be read by the assistant. Secrets, config, and Voxelle’s database are always blocked.
+            Only explicitly listed folders and files can be read by the assistant.
           </div>
           <div className="actions" style={{ marginBottom: 10 }}>
             <input

@@ -320,20 +320,15 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         ));
     }
 
-    {
-        let mut session = st.session.lock().unwrap();
-        if session.generation() != generation || session.state() != SessionState::Processing {
-            return Err("cancelled".into()); // cancelled while transcribing: discard
-        }
-        session.apply(Event::TranscriptReady).map_err(|e| e.to_string())?;
-        emit(app, &session.snapshot());
-    }
-
     if mode == crate::app_state::SessionMode::Assistant {
         {
             let mut session = st.session.lock().unwrap();
-            if session.generation() == generation && session.state() == SessionState::Inserting {
-                let _ = session.apply(Event::Inserted);
+            if session.generation() != generation || session.state() != SessionState::Processing {
+                return Err("cancelled".into());
+            }
+            session.apply(Event::TranscriptReady).map_err(|e| e.to_string())?;
+            emit(app, &session.snapshot());
+            if session.apply(Event::Inserted).is_ok() {
                 emit(app, &session.snapshot());
             }
         }
@@ -353,7 +348,8 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         });
     }
 
-    let (edited_text, translation_out) = if mode == crate::app_state::SessionMode::Translate {
+    let mut ai_generated = false;
+    let (edited_text, translation_out, history_edited_text) = if mode == crate::app_state::SessionMode::Translate {
         if use_whisper_translate {
             let out = crate::translate::TranslationOutput {
                 source_text: transcription.text.clone(),
@@ -364,7 +360,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
                 latency_ms: metrics.transcribe_ms,
                 is_local: true,
             };
-            (None, Some(out))
+            (None, Some(out), None)
         } else {
             let provider = match crate::llm::HttpLlmProvider::new(llm_cfg.clone()) {
                 Ok(p) => p,
@@ -381,12 +377,64 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
                 Err(crate::translate::TranslateError::Cancelled) => return Err("cancelled".into()),
                 Err(e) => return Err(fail(app, generation, Event::AsrError, e.to_string())),
             };
-            (Some(out.translated_text.clone()), Some(out))
+            let tr_text = out.translated_text.clone();
+            (Some(tr_text.clone()), Some(out), Some(tr_text))
         }
     } else {
         let postprocessed = crate::postprocess::apply(&transcription.text, cleanup_opts);
-        ((postprocessed != transcription.text && !postprocessed.is_empty()).then_some(postprocessed), None)
+        let det_edit = (postprocessed != transcription.text && !postprocessed.is_empty())
+            .then_some(postprocessed.clone());
+        let mut final_edit = det_edit.clone();
+        if ai_mode != "off" {
+            if llm_cfg.model.trim().is_empty() {
+                eprintln!("[voxelle] auto-cleanup ({ai_mode}) skipped: no LLM model configured in Settings");
+            } else if let Ok(action) = crate::llm::CleanupAction::parse(&ai_mode) {
+                match crate::llm::HttpLlmProvider::new(llm_cfg.clone()) {
+                    Ok(provider) => match crate::llm::run_cleanup(
+                        &provider,
+                        action,
+                        &postprocessed,
+                        &custom_prompt,
+                        &st.asr_cancel,
+                    ) {
+                        Ok(res) => {
+                            ai_generated = true;
+                            let changed = res.text != postprocessed;
+                            eprintln!(
+                                "[voxelle] auto-cleanup ({ai_mode}, {} ms): changed={changed}",
+                                res.latency_ms
+                            );
+                            if res.text != transcription.text && !res.text.is_empty() {
+                                final_edit = Some(res.text);
+                            }
+                        }
+                        Err(crate::llm::LlmError::Cancelled) => return Err("cancelled".into()),
+                        Err(e) => {
+                            eprintln!("[voxelle] auto-cleanup fallback to deterministic text: {e}");
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("[voxelle] auto-cleanup skipped ({e})");
+                    }
+                }
+            }
+        }
+        let hist_edit = if ai_generated && !save_ai_edits {
+            det_edit
+        } else {
+            final_edit.clone()
+        };
+        (final_edit, None, hist_edit)
     };
+
+    {
+        let mut session = st.session.lock().unwrap();
+        if session.generation() != generation || session.state() != SessionState::Processing {
+            return Err("cancelled".into()); // cancelled while processing/cleaning: discard
+        }
+        session.apply(Event::TranscriptReady).map_err(|e| e.to_string())?;
+        emit(app, &session.snapshot());
+    }
 
     if let Some(tr) = translation_out {
         let _ = app.emit("translation_result", tr);
@@ -407,7 +455,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
                 id: id.clone(),
                 created_at: chrono::Utc::now().to_rfc3339(),
                 raw_transcript: transcription.text.clone(),
-                edited_text: edited_text.clone(),
+                edited_text: history_edited_text,
                 duration_ms: metrics.audio_ms,
                 language: transcription.language.clone(),
             },
@@ -453,57 +501,14 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         insert.outcome
     );
     let result = DictationResult {
-        history_id: history_id.clone(),
-        transcript: transcription.text.clone(),
+        history_id,
+        transcript: transcription.text,
         edited_text,
         language: transcription.language,
         insert,
         metrics,
     };
     let _ = app.emit(RESULT_EVENT, result.clone());
-
-    if mode == crate::app_state::SessionMode::Dictation && ai_mode != "off" && !llm_cfg.model.trim().is_empty() {
-        if let Ok(action) = crate::llm::CleanupAction::parse(&ai_mode) {
-            let raw_copy = transcription.text;
-            let bg_app = app.clone();
-            std::thread::spawn(move || {
-                let st = state(&bg_app);
-                st.llm_cancel.reset();
-                if let Ok(provider) = crate::llm::HttpLlmProvider::new(llm_cfg) {
-                    let res = match (save_ai_edits, history_id.as_deref()) {
-                        (true, Some(hid)) => crate::llm::cleanup_history_entry(
-                            &st.store,
-                            &provider,
-                            hid,
-                            &raw_copy,
-                            action,
-                            &custom_prompt,
-                            &st.llm_cancel,
-                        )
-                        .map(|(r, _)| r),
-                        _ => crate::llm::run_cleanup(
-                            &provider,
-                            action,
-                            &raw_copy,
-                            &custom_prompt,
-                            &st.llm_cancel,
-                        ),
-                    };
-                    if let Ok(res) = res {
-                        let _ = bg_app.emit(
-                            "cleanup_result",
-                            serde_json::json!({
-                                "historyId": history_id,
-                                "editedText": res.text,
-                                "latencyMs": res.latency_ms,
-                                "isLocal": res.is_local,
-                            }),
-                        );
-                    }
-                }
-            });
-        }
-    }
     Ok(result)
 }
 

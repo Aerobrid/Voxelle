@@ -159,7 +159,7 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
 
       <div className="group__title">AI Cleanup (Local LLM)</div>
       <div className="group">
-        <Row label="Auto-cleanup mode" hint="Runs asynchronously after insertion; raw transcript is always kept">
+        <Row label="Auto-cleanup mode" hint="Polishes dictation with your local LLM before inserting at cursor; raw transcript stays separate">
           <Select
             label="Auto-cleanup mode"
             value={s.aiCleanupMode}
