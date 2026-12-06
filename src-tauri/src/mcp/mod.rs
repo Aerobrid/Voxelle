@@ -232,6 +232,8 @@ pub fn handle_json_rpc_value(
         ),
         "ping" => rpc_ok(reply_id, json!({})),
         "tools/list" => rpc_ok(reply_id, json!({ "tools": mcp_tool_schemas() })),
+        "resources/list" => rpc_ok(reply_id, json!({ "resources": [] })),
+        "prompts/list" => rpc_ok(reply_id, json!({ "prompts": [] })),
         "tools/call" => handle_tool_call(reply_id, store, policy, allow_writes, &params),
         _ => rpc_error(reply_id, -32601, &format!("method not found: {method}")),
     };
