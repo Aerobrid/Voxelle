@@ -65,6 +65,24 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE vocab_words ADD COLUMN ai_example INTEGER NOT NULL DEFAULT 0;
      CREATE TABLE vocab_seen (word TEXT PRIMARY KEY, batch INTEGER NOT NULL);
      INSERT INTO vocab_seen SELECT lower(word), 1 FROM vocab_words WHERE status = 'suggested';",
+    // v4: Snippets & Personal Dictionary
+    "CREATE TABLE snippets (
+         id          TEXT PRIMARY KEY,
+         trigger     TEXT NOT NULL COLLATE NOCASE UNIQUE,
+         expansion   TEXT NOT NULL,
+         enabled     INTEGER NOT NULL DEFAULT 1,
+         created_at  TEXT NOT NULL,
+         updated_at  TEXT NOT NULL
+     );
+     CREATE TABLE personal_dictionary (
+         id          TEXT PRIMARY KEY,
+         spoken      TEXT NOT NULL DEFAULT '',
+         term        TEXT NOT NULL,
+         enabled     INTEGER NOT NULL DEFAULT 1,
+         created_at  TEXT NOT NULL,
+         updated_at  TEXT NOT NULL
+     );
+     CREATE UNIQUE INDEX personal_dictionary_pair ON personal_dictionary(lower(spoken), lower(term));",
 ];
 
 #[derive(Clone)]
@@ -566,6 +584,193 @@ impl Store {
         )?;
         Ok(())
     }
+
+    // ---- Snippets & Personal Dictionary ----
+
+    pub fn list_snippets(&self) -> R<Vec<Snippet>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, trigger, expansion, enabled, created_at, updated_at
+             FROM snippets ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Snippet {
+                id: r.get(0)?,
+                trigger: r.get(1)?,
+                expansion: r.get(2)?,
+                enabled: r.get::<_, i64>(3)? != 0,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn upsert_snippet(
+        &self,
+        id: Option<&str>,
+        trigger: &str,
+        expansion: &str,
+        enabled: bool,
+    ) -> R<Snippet> {
+        let trig = trigger.trim();
+        let exp = expansion.trim();
+        if trig.is_empty() {
+            return Err(StoreError("snippet trigger cannot be empty".into()));
+        }
+        if exp.is_empty() {
+            return Err(StoreError("snippet expansion cannot be empty".into()));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            let n = conn.execute(
+                "UPDATE snippets SET trigger = ?2, expansion = ?3, enabled = ?4, updated_at = ?5 WHERE id = ?1",
+                params![existing_id, trig, exp, i64::from(enabled), now],
+            )?;
+            if n == 0 {
+                return Err(StoreError("snippet not found".into()));
+            }
+            let created_at: String = conn.query_row(
+                "SELECT created_at FROM snippets WHERE id = ?1",
+                params![existing_id],
+                |r| r.get(0),
+            )?;
+            return Ok(Snippet {
+                id: existing_id.to_string(),
+                trigger: trig.to_string(),
+                expansion: exp.to_string(),
+                enabled,
+                created_at,
+                updated_at: now,
+            });
+        }
+        let new_id = format!("snip-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+        conn.execute(
+            "INSERT INTO snippets (id, trigger, expansion, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_id, trig, exp, i64::from(enabled), now, now],
+        )?;
+        Ok(Snippet {
+            id: new_id,
+            trigger: trig.to_string(),
+            expansion: exp.to_string(),
+            enabled,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_snippet(&self, id: &str) -> R<bool> {
+        let n = self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM snippets WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    pub fn list_dictionary_entries(&self) -> R<Vec<DictionaryEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, spoken, term, enabled, created_at, updated_at
+             FROM personal_dictionary ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DictionaryEntry {
+                id: r.get(0)?,
+                spoken: r.get(1)?,
+                term: r.get(2)?,
+                enabled: r.get::<_, i64>(3)? != 0,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn upsert_dictionary_entry(
+        &self,
+        id: Option<&str>,
+        spoken: &str,
+        term: &str,
+        enabled: bool,
+    ) -> R<DictionaryEntry> {
+        let sp = spoken.trim();
+        let tm = term.trim();
+        if tm.is_empty() {
+            return Err(StoreError("dictionary term cannot be empty".into()));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            let n = conn.execute(
+                "UPDATE personal_dictionary SET spoken = ?2, term = ?3, enabled = ?4, updated_at = ?5 WHERE id = ?1",
+                params![existing_id, sp, tm, i64::from(enabled), now],
+            )?;
+            if n == 0 {
+                return Err(StoreError("dictionary entry not found".into()));
+            }
+            let created_at: String = conn.query_row(
+                "SELECT created_at FROM personal_dictionary WHERE id = ?1",
+                params![existing_id],
+                |r| r.get(0),
+            )?;
+            return Ok(DictionaryEntry {
+                id: existing_id.to_string(),
+                spoken: sp.to_string(),
+                term: tm.to_string(),
+                enabled,
+                created_at,
+                updated_at: now,
+            });
+        }
+        let new_id = format!("dict-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+        conn.execute(
+            "INSERT INTO personal_dictionary (id, spoken, term, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_id, sp, tm, i64::from(enabled), now, now],
+        )?;
+        Ok(DictionaryEntry {
+            id: new_id,
+            spoken: sp.to_string(),
+            term: tm.to_string(),
+            enabled,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_dictionary_entry(&self, id: &str) -> R<bool> {
+        let n = self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM personal_dictionary WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snippet {
+    pub id: String,
+    pub trigger: String,
+    pub expansion: String,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryEntry {
+    pub id: String,
+    pub spoken: String,
+    pub term: String,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -750,5 +955,33 @@ mod tests {
         assert_eq!(rows[0].1, Some((10, 20)));
         assert_eq!(rows[0].2.measured_backend.as_deref(), Some("GPU"));
         assert!(!rows[0].2.integrity_verified, "caller re-derives verification from the file stamp");
+    }
+
+    #[test]
+    fn snippets_and_dictionary_round_trip() {
+        let s = Store::open_in_memory().unwrap();
+        let sn = s
+            .upsert_snippet(None, "my email address", "user@example.com", true)
+            .unwrap();
+        assert_eq!(s.list_snippets().unwrap().len(), 1);
+        let updated = s
+            .upsert_snippet(Some(&sn.id), "my email address", "new@example.com", false)
+            .unwrap();
+        assert_eq!(updated.expansion, "new@example.com");
+        assert!(!updated.enabled);
+        assert!(s.delete_snippet(&sn.id).unwrap());
+        assert!(s.list_snippets().unwrap().is_empty());
+
+        let d1 = s.upsert_dictionary_entry(None, "", "Wispr Flow", true).unwrap();
+        let d2 = s
+            .upsert_dictionary_entry(None, "btw", "by the way", true)
+            .unwrap();
+        assert_eq!(s.list_dictionary_entries().unwrap().len(), 2);
+        let d2_upd = s
+            .upsert_dictionary_entry(Some(&d2.id), "btw", "by the way", false)
+            .unwrap();
+        assert!(!d2_upd.enabled);
+        assert!(s.delete_dictionary_entry(&d1.id).unwrap());
+        assert!(s.delete_dictionary_entry(&d2.id).unwrap());
     }
 }

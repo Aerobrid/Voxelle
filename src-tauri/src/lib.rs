@@ -151,6 +151,12 @@ pub fn run() {
             commands::mcp_start_http,
             commands::mcp_stop_http,
             commands::mcp_regenerate_token,
+            commands::list_snippets,
+            commands::upsert_snippet,
+            commands::delete_snippet,
+            commands::list_dictionary_entries,
+            commands::upsert_dictionary_entry,
+            commands::delete_dictionary_entry,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voxelle");

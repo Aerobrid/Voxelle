@@ -93,6 +93,8 @@ pub trait SpeechBackend: Send {
     fn capabilities(&self) -> Capabilities;
     /// Path of the loaded model, if any.
     fn loaded_model(&self) -> Option<&std::path::Path>;
+    /// Optional vocabulary/spelling hint fed into ASR decoding (e.g. Personal Dictionary terms).
+    fn set_dictionary_hint(&mut self, _hint: Option<&str>) {}
 }
 
 /// Drop whole segments that are only a non-speech annotation (e.g. "[BLANK_AUDIO]", "(music)"),

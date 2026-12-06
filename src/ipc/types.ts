@@ -301,3 +301,21 @@ export interface McpStatus {
   token: string;
   allowWrites: boolean;
 }
+
+export interface Snippet {
+  id: string;
+  trigger: string;
+  expansion: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DictionaryEntry {
+  id: string;
+  spoken: string;
+  term: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

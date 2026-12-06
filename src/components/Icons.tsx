@@ -144,3 +144,17 @@ export const IconAssistant = () => (
     <path d="M12 3l2.2 5.3L19.5 10.5l-5.3 2.2L12 18l-2.2-5.3L4.5 10.5l5.3-2.2L12 3z" />
   </Icon>
 );
+
+export const IconSnippets = () => (
+  <Icon>
+    <path d="M13 3L5.5 13.5H12L11 21l7.5-10.5H12L13 3z" />
+  </Icon>
+);
+
+export const IconDictionary = () => (
+  <Icon>
+    <path d="M5 4.5h11.5a2 2 0 0 1 2 2v13H6.5a2 2 0 0 0-1.5.7V4.5z" />
+    <path d="M5 19.5a2 2 0 0 1 2-2h11.5" />
+    <path d="M9 9h6M9 12.5h4" />
+  </Icon>
+);

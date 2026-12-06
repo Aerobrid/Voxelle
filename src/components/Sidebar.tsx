@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { NAV_ITEMS, useAppStore, type SectionId } from "../state/store";
-import { IconAssistant, IconChevron, IconHistory, IconHome, IconModels, IconSettings, IconStats, IconTranslate, IconVocab } from "./Icons";
+import { IconAssistant, IconChevron, IconDictionary, IconHistory, IconHome, IconModels, IconSettings, IconSnippets, IconStats, IconTranslate, IconVocab } from "./Icons";
 
 const ICONS: Partial<Record<SectionId, ReactNode>> = {
   dashboard: <IconHome />,
   history: <IconHistory />,
+  snippets: <IconSnippets />,
+  dictionary: <IconDictionary />,
   translation: <IconTranslate />,
   stats: <IconStats />,
   models: <IconModels />,

@@ -250,6 +250,30 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         ..Default::default()
     };
 
+    let dict_rules: Vec<crate::postprocess::DictionaryRule> = st
+        .store
+        .list_dictionary_entries()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.enabled)
+        .map(|d| crate::postprocess::DictionaryRule {
+            spoken: d.spoken,
+            term: d.term,
+        })
+        .collect();
+    let snippet_rules: Vec<crate::postprocess::SnippetRule> = st
+        .store
+        .list_snippets()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.enabled)
+        .map(|s| crate::postprocess::SnippetRule {
+            trigger: s.trigger,
+            expansion: s.expansion,
+        })
+        .collect();
+    let dictionary_hint = build_dictionary_hint(&dict_rules);
+
     let pcm = captured.to_asr_rate();
     let mut use_whisper_translate = false;
     let transcribed = {
@@ -277,8 +301,10 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
                 asr.capabilities().multilingual,
             );
         }
+        asr.set_dictionary_hint(dictionary_hint.as_deref());
         let t = Instant::now();
         let r = asr.transcribe_with_translate(&pcm, language.as_deref(), use_whisper_translate, &st.asr_cancel);
+        asr.set_dictionary_hint(None);
         metrics.transcribe_ms = t.elapsed().as_millis() as u64;
         r
     };
@@ -382,10 +408,15 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
         }
     } else {
         let postprocessed = crate::postprocess::apply(&transcription.text, cleanup_opts);
-        let det_edit = (postprocessed != transcription.text && !postprocessed.is_empty())
-            .then_some(postprocessed.clone());
+        let after_dict = crate::postprocess::apply_dictionary(&postprocessed, &dict_rules);
+        let (det_text, exact_snippet) = match crate::postprocess::apply_snippets(&after_dict, &snippet_rules) {
+            crate::postprocess::SnippetMatch::Exact(exp) => (exp, true),
+            other => (other.into_text(), false),
+        };
+        let det_edit = (det_text != transcription.text && !det_text.is_empty())
+            .then_some(det_text.clone());
         let mut final_edit = det_edit.clone();
-        if ai_mode != "off" {
+        if !exact_snippet && ai_mode != "off" {
             if llm_cfg.model.trim().is_empty() {
                 eprintln!("[voxelle] auto-cleanup ({ai_mode}) skipped: no LLM model configured in Settings");
             } else if let Ok(action) = crate::llm::CleanupAction::parse(&ai_mode) {
@@ -393,19 +424,21 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
                     Ok(provider) => match crate::llm::run_cleanup(
                         &provider,
                         action,
-                        &postprocessed,
+                        &after_dict,
                         &custom_prompt,
                         &st.asr_cancel,
                     ) {
                         Ok(res) => {
                             ai_generated = true;
-                            let changed = res.text != postprocessed;
+                            let reapplied = crate::postprocess::apply_dictionary(&res.text, &dict_rules);
+                            let cleaned = crate::postprocess::apply_snippets(&reapplied, &snippet_rules).into_text();
+                            let changed = cleaned != det_text;
                             eprintln!(
                                 "[voxelle] auto-cleanup ({ai_mode}, {} ms): changed={changed}",
                                 res.latency_ms
                             );
-                            if res.text != transcription.text && !res.text.is_empty() {
-                                final_edit = Some(res.text);
+                            if cleaned != transcription.text && !cleaned.is_empty() {
+                                final_edit = Some(cleaned);
                             }
                         }
                         Err(crate::llm::LlmError::Cancelled) => return Err("cancelled".into()),
@@ -605,4 +638,27 @@ pub fn preload_selected_model(app: &AppHandle) {
             Err(e) => eprintln!("[voxelle] model preload failed: {e}"),
         }
     });
+}
+
+fn build_dictionary_hint(rules: &[crate::postprocess::DictionaryRule]) -> Option<String> {
+    if rules.is_empty() {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut hint = String::new();
+    for r in rules {
+        let term = r.term.trim();
+        if term.is_empty() || !seen.insert(term.to_ascii_lowercase()) {
+            continue;
+        }
+        let next_len = hint.len() + term.len() + if hint.is_empty() { 0 } else { 2 };
+        if next_len > 220 {
+            break;
+        }
+        if !hint.is_empty() {
+            hint.push_str(", ");
+        }
+        hint.push_str(term);
+    }
+    (!hint.is_empty()).then_some(hint)
 }

@@ -11,6 +11,8 @@ import { Stats } from "./sections/Stats";
 import { Translation } from "./sections/Translation";
 import { Vocabulary } from "./sections/Vocabulary";
 import { Assistant } from "./sections/Assistant";
+import { Snippets } from "./sections/Snippets";
+import { Dictionary } from "./sections/Dictionary";
 import { Toasts } from "./components/Toasts";
 
 export default function App() {
@@ -47,6 +49,8 @@ export default function App() {
       <main className="main">
         {section === "dashboard" && <Dashboard />}
         {section === "history" && <History />}
+        {section === "snippets" && <Snippets />}
+        {section === "dictionary" && <Dictionary />}
         {section === "stats" && <Stats />}
         {section === "models" && <ModelManager />}
         {section === "settings" && <Settings />}

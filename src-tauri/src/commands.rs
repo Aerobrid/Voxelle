@@ -864,3 +864,60 @@ pub fn mcp_regenerate_token(state: State<AppState>) -> Result<crate::mcp::McpSta
     crate::mcp::regenerate_token(&state.store)?;
     Ok(build_mcp_status(&state))
 }
+
+
+#[tauri::command]
+pub fn list_snippets(state: State<AppState>) -> Result<Vec<crate::storage::db::Snippet>, String> {
+    state.store.list_snippets().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn upsert_snippet(
+    state: State<AppState>,
+    id: Option<String>,
+    trigger: String,
+    expansion: String,
+    enabled: bool,
+) -> Result<crate::storage::db::Snippet, String> {
+    state
+        .store
+        .upsert_snippet(id.as_deref(), &trigger, &expansion, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_snippet(state: State<AppState>, id: String) -> Result<bool, String> {
+    state.store.delete_snippet(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_dictionary_entries(
+    state: State<AppState>,
+) -> Result<Vec<crate::storage::db::DictionaryEntry>, String> {
+    state
+        .store
+        .list_dictionary_entries()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn upsert_dictionary_entry(
+    state: State<AppState>,
+    id: Option<String>,
+    spoken: String,
+    term: String,
+    enabled: bool,
+) -> Result<crate::storage::db::DictionaryEntry, String> {
+    state
+        .store
+        .upsert_dictionary_entry(id.as_deref(), &spoken, &term, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_dictionary_entry(state: State<AppState>, id: String) -> Result<bool, String> {
+    state
+        .store
+        .delete_dictionary_entry(&id)
+        .map_err(|e| e.to_string())
+}

@@ -83,6 +83,21 @@ const STOP_WORDS: &[&str] = &[
     "there", "here", "what", "when", "where", "which", "who", "how", "all", "one",
 ];
 
+// Generic adverbs, auxiliaries, conjunctions, and definition glue that often appear in WordNet
+// glosses ("baked again until it is...") and must never count as topical cues on their own.
+const TOPIC_NOISE_WORDS: &[&str] = &[
+    "again", "until", "only", "mean", "means", "true", "false", "also", "still", "even", "then",
+    "than", "such", "more", "most", "much", "many", "some", "each", "every", "other", "another",
+    "same", "different", "while", "since", "before", "between", "under", "above", "below",
+    "within", "without", "through", "because", "though", "although", "might", "must", "shall",
+    "never", "always", "often", "sometimes", "usually", "almost", "quite", "rather", "used",
+    "using", "made", "making", "become", "becomes", "became", "becoming", "someone", "something",
+    "anything", "nothing", "everything", "person", "people", "place", "time", "kind", "sort",
+    "type", "form", "part", "half", "whole", "initial", "later", "earlier", "first", "last",
+    "next", "away", "back", "down", "goes", "went", "going", "come", "comes", "came", "taken",
+    "given", "kept", "either", "neither", "both", "however", "therefore", "whether",
+];
+
 const VAGUE_WORDS: &[&str] = &[
     "very",
     "really",
@@ -371,6 +386,7 @@ fn load_embedded_data() -> Arc<EmbeddedData> {
                     if cue.len() > 3
                         && !STOP_WORDS.contains(&cue.as_str())
                         && !VAGUE_WORDS.contains(&cue.as_str())
+                        && !TOPIC_NOISE_WORDS.contains(&cue.as_str())
                     {
                         topic_index.entry(cue.clone()).or_default().push(idx);
                     }
@@ -749,6 +765,7 @@ pub fn discover_words(
                         .filter(|c| {
                             c.as_str() != trigger
                                 && !STOP_WORDS.contains(&c.as_str())
+                                && !TOPIC_NOISE_WORDS.contains(&c.as_str())
                                 && stems.contains(*c)
                         })
                         .count();
@@ -1095,6 +1112,25 @@ mod tests {
         assert!(
             has_older && has_newer,
             "expected suggestions from both older and newer dictations: {found:?}"
+        );
+    }
+
+    #[test]
+    fn zwieback_false_topic_match_is_blocked() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .insert_history(&entry(
+                "z1",
+                "I mean, if it's true, then we can only go so far until he lies again",
+            ))
+            .unwrap();
+        let lex = Lexicon::load(None);
+        let found = discover_words(&store, &lex, "advanced", None, &CancelToken::default()).unwrap();
+        assert!(
+            !found
+                .iter()
+                .any(|w| w.word == "zwieback" && !w.original_phrase.is_empty()),
+            "zwieback must not match generic glue words like 'again'/'until': {found:?}"
         );
     }
 }

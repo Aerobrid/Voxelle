@@ -11,6 +11,7 @@ import type {
   BenchmarkReport,
   CleanupResult,
   DictationResult,
+  DictionaryEntry,
   DictionaryFile,
   DownloadProgress,
   HistoryEntry,
@@ -23,6 +24,7 @@ import type {
   Settings,
   ShortcutCaptureUpdate,
   ShortcutRole,
+  Snippet,
   SpeechCoachReport,
   StorageInfo,
   TranslationOutput,
@@ -191,4 +193,14 @@ export const core = {
   mcpStartHttp: (port?: number) => call<McpStatus>("mcp_start_http", { port: port ?? null }),
   mcpStopHttp: () => call<McpStatus>("mcp_stop_http"),
   mcpRegenerateToken: () => call<McpStatus>("mcp_regenerate_token"),
+
+  listSnippets: () => call<Snippet[]>("list_snippets"),
+  upsertSnippet: (id: string | null, trigger: string, expansion: string, enabled: boolean) =>
+    call<Snippet>("upsert_snippet", { id, trigger, expansion, enabled }),
+  deleteSnippet: (id: string) => call<boolean>("delete_snippet", { id }),
+
+  listDictionaryEntries: () => call<DictionaryEntry[]>("list_dictionary_entries"),
+  upsertDictionaryEntry: (id: string | null, spoken: string, term: string, enabled: boolean) =>
+    call<DictionaryEntry>("upsert_dictionary_entry", { id, spoken, term, enabled }),
+  deleteDictionaryEntry: (id: string) => call<boolean>("delete_dictionary_entry", { id }),
 };

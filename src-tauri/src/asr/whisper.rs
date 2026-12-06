@@ -29,6 +29,7 @@ struct Loaded {
 pub struct WhisperBackend {
     loaded: Option<Loaded>,
     threads: usize,
+    dictionary_hint: Option<String>,
 }
 
 impl Default for WhisperBackend {
@@ -44,6 +45,7 @@ impl WhisperBackend {
         Self {
             loaded: None,
             threads: default_threads(),
+            dictionary_hint: None,
         }
     }
 
@@ -158,6 +160,9 @@ impl SpeechBackend for WhisperBackend {
         params.set_translate(translate_to_en);
         params.set_no_context(true); // each dictation is independent
         params.set_no_timestamps(true);
+        if let Some(hint) = self.dictionary_hint.as_deref().filter(|s| !s.is_empty()) {
+            params.set_initial_prompt(hint);
+        }
         params.set_suppress_nst(true);
         params.set_print_special(false);
         params.set_print_progress(false);
@@ -211,6 +216,13 @@ impl SpeechBackend for WhisperBackend {
 
     fn loaded_model(&self) -> Option<&Path> {
         self.loaded.as_ref().map(|l| l.path.as_path())
+    }
+
+    fn set_dictionary_hint(&mut self, hint: Option<&str>) {
+        self.dictionary_hint = hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
     }
 }
 

@@ -5,6 +5,8 @@ import { core, isTauri } from "../ipc/bridge";
 export type SectionId =
   | "dashboard"
   | "history"
+  | "snippets"
+  | "dictionary"
   | "stats"
   | "translation"
   | "vocabulary"
@@ -22,6 +24,8 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { id: "dashboard", label: "Home", planned: false },
   { id: "history", label: "History", planned: false },
+  { id: "snippets", label: "Snippets", planned: false },
+  { id: "dictionary", label: "Dictionary", planned: false },
   { id: "translation", label: "Translation", planned: false },
   { id: "vocabulary", label: "Word Coach", planned: false },
   { id: "stats", label: "Stats", planned: false },
