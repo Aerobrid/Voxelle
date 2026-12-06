@@ -111,6 +111,7 @@ pub fn execute_tool(
                 example: args["example"].as_str().unwrap_or("").to_string(),
                 original_phrase: args["originalPhrase"].as_str().unwrap_or("").to_string(),
                 reason: args["reason"].as_str().unwrap_or("").to_string(),
+                ai_example: false,
                 differences: args["differences"].as_str().unwrap_or("").to_string(),
                 status: "saved".into(),
                 practice_count: 0,

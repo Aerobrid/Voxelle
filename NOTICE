@@ -18,3 +18,9 @@ Fonts (from npm, bundled into the app build; not stored in this repo):
 
 Speech models (downloaded on demand with user consent, never bundled):
   - OpenAI Whisper weights (whisper.cpp GGUF) — MIT
+
+Word Coach English rarity index (uncommon-en.txt):
+  Derived from wordfreq 3.1.1 by Robyn Speer (https://github.com/rspeer/wordfreq).
+  The subset records observed English thesaurus words below one occurrence per
+  million. This derived index is licensed CC BY-SA 4.0
+  (https://creativecommons.org/licenses/by-sa/4.0/). Source credits accompany the index.

@@ -95,7 +95,7 @@ impl Default for Settings {
             translate_engine: "auto".into(),
 
             vocab_paused: false,
-            vocab_register: "everyday".into(),
+            vocab_register: "any".into(),
 
             assistant_hotkey: None,
             approved_folders: Vec::new(),

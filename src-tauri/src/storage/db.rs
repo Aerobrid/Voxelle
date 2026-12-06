@@ -62,6 +62,9 @@ const MIGRATIONS: &[&str] = &[
          key   TEXT PRIMARY KEY,
          value TEXT NOT NULL
      );",
+    "ALTER TABLE vocab_words ADD COLUMN ai_example INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE vocab_seen (word TEXT PRIMARY KEY, batch INTEGER NOT NULL);
+     INSERT INTO vocab_seen SELECT lower(word), 1 FROM vocab_words WHERE status = 'suggested';",
 ];
 
 #[derive(Clone)]
@@ -287,8 +290,8 @@ impl Store {
 
     pub fn upsert_vocab_word(&self, w: &VocabWord) -> R<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO vocab_words (word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "INSERT INTO vocab_words (word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(word) DO UPDATE SET
                  lemma = excluded.lemma,
                  pos = excluded.pos,
@@ -300,7 +303,8 @@ impl Store {
                  differences = excluded.differences,
                  status = excluded.status,
                  practice_count = excluded.practice_count,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at,
+                 ai_example = excluded.ai_example",
             params![
                 w.word,
                 w.lemma,
@@ -313,10 +317,17 @@ impl Store {
                 w.differences,
                 w.status,
                 w.practice_count as i64,
-                w.updated_at
+                w.updated_at, w.ai_example
             ],
         )?;
         Ok(())
+    }
+
+    pub fn vocab_seen(&self) -> R<std::collections::HashMap<String, i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT word, batch FROM vocab_seen")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Publish one ranked discovery batch atomically. A concurrent save, dismissal or
@@ -329,16 +340,18 @@ impl Store {
         ).optional()?;
         if current.as_deref() != reset_at { return Ok(Vec::new()); }
         tx.execute("DELETE FROM vocab_words WHERE status = 'suggested'", [])?;
+        let batch: i64 = tx.query_row("SELECT coalesce(max(batch), 0) + 1 FROM vocab_seen", [], |r| r.get(0))?;
         let mut added = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO vocab_words (word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'suggested', 0, ?10
+                "INSERT INTO vocab_words (word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'suggested', 0, ?10, ?11
                  WHERE NOT EXISTS (SELECT 1 FROM vocab_words WHERE word = ?1 COLLATE NOCASE)"
             )?;
             for w in words {
                 if stmt.execute(params![w.word, w.lemma, w.pos, w.definition, w.register, w.example,
-                    w.original_phrase, w.reason, w.differences, w.updated_at])? > 0 {
+                    w.original_phrase, w.reason, w.differences, w.updated_at, w.ai_example])? > 0 {
+                    tx.execute("INSERT OR REPLACE INTO vocab_seen (word, batch) VALUES (lower(?1), ?2)", params![w.word, batch])?;
                     added.push(w);
                 }
             }
@@ -379,18 +392,19 @@ impl Store {
                 status: r.get(9)?,
                 practice_count: r.get::<_, i64>(10)? as u32,
                 updated_at: r.get(11)?,
+                ai_example: r.get(12)?,
             })
         };
         if let Some(st) = status_filter {
             let mut stmt = conn.prepare(
-                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
                  FROM vocab_words WHERE status = ?1 ORDER BY updated_at DESC, rowid",
             )?;
             let rows = stmt.query_map(params![st], map_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         } else {
             let mut stmt = conn.prepare(
-                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
                  FROM vocab_words ORDER BY updated_at DESC, rowid",
             )?;
             let rows = stmt.query_map([], map_row)?;
@@ -402,7 +416,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         Ok(conn
             .query_row(
-                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+                "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
                  FROM vocab_words WHERE lower(word) = lower(?1)",
                 params![word],
                 |r| {
@@ -419,6 +433,7 @@ impl Store {
                         status: r.get(9)?,
                         practice_count: r.get::<_, i64>(10)? as u32,
                         updated_at: r.get(11)?,
+                ai_example: r.get(12)?,
                     })
                 },
             )
@@ -429,7 +444,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let needle = format!("%{}%", query.trim().to_lowercase());
         let mut stmt = conn.prepare(
-            "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at
+            "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
              FROM vocab_words
              WHERE lower(word) LIKE ?1 OR lower(definition) LIKE ?1 OR lower(reason) LIKE ?1
              ORDER BY updated_at DESC
@@ -449,6 +464,7 @@ impl Store {
                 status: r.get(9)?,
                 practice_count: r.get::<_, i64>(10)? as u32,
                 updated_at: r.get(11)?,
+                ai_example: r.get(12)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -458,6 +474,7 @@ impl Store {
         let now = chrono::Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        tx.execute("DELETE FROM vocab_seen", [])?;
         let n = tx.execute("DELETE FROM vocab_words", [])?;
         tx.execute(
             "INSERT INTO kv_meta (key, value) VALUES ('vocab_reset_at', ?1)
@@ -563,6 +580,8 @@ pub struct VocabWord {
     pub original_phrase: String,
     pub reason: String,
     pub differences: String,
+    #[serde(default)]
+    pub ai_example: bool,
     pub status: String,
     pub practice_count: u32,
     pub updated_at: String,

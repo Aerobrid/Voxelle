@@ -8,6 +8,7 @@ import { Select } from "../components/Select";
 import { Switch } from "../components/Switch";
 
 const REGISTERS: Array<[Settings["vocabRegister"], string]> = [
+  ["any", "Any register"],
   ["everyday", "Everyday precision"],
   ["academic", "Academic"],
   ["technical", "Technical"],
@@ -23,9 +24,6 @@ function formatDef(raw: string): string {
   return /[.!?]$/.test(cap) ? cap : `${cap}.`;
 }
 
-function registerLabel(reg: string): string {
-  return reg === "advanced" ? "rare & uncommon" : reg;
-}
 
 function WordCard({
   w,
@@ -37,8 +35,8 @@ function WordCard({
   const rows: Array<{ label: string; text: string; quote?: boolean; primary?: boolean }> = [];
   if (w.definition) rows.push({ label: "Definition", text: formatDef(w.definition), primary: true });
   if (w.originalPhrase) rows.push({ label: "You said", text: w.originalPhrase, quote: true });
-  if (w.reason) rows.push({ label: "Connection", text: w.reason });
-  if (w.example) rows.push({ label: "Usage example", text: w.example, quote: true });
+  if (w.reason) rows.push({ label: w.originalPhrase ? "Connection" : "Practice", text: w.reason });
+  if (w.example) rows.push({ label: w.aiExample ? "AI example" : "Usage example", text: w.example, quote: true });
   if (w.differences) rows.push({ label: "Nuance", text: w.differences });
 
   const isSaved = matchesSavedTab(w.status);
@@ -48,7 +46,7 @@ function WordCard({
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <h2 style={{ margin: 0, fontSize: "16.5px", fontWeight: 600 }}>{w.word}</h2>
         {w.pos && <span className="tag">{w.pos}</span>}
-        {w.register && <span className="tag tag--accent">{registerLabel(w.register)}</span>}
+        {w.register && <span className="tag tag--accent">{w.register}</span>}
       </div>
       {rows.length > 0 && (
         <div
@@ -78,13 +76,9 @@ function WordCard({
             Save
           </button>
         )}
-        {isSaved ? (
+        {isSaved && (
           <button className="btn btn--sm" onClick={() => onStatus(w.word, "practiced")}>
             {w.practiceCount ? `Used it again (${w.practiceCount})` : "I used this word"}
-          </button>
-        ) : (
-          <button className="btn btn--sm" onClick={() => onStatus(w.word, "known")}>
-            Already know it
           </button>
         )}
         <button className="btn btn--ghost btn--sm" onClick={() => onStatus(w.word, "dismissed")}>
@@ -119,7 +113,15 @@ export function Vocabulary() {
         reloadWords();
         setTab("discover");
         setQuery("");
-        toast(list.length > 0 ? `Ready to explore · ${list.length} ${list.length === 1 ? "word" : "words"}` : "No close matches in the dictations analyzed.");
+        const related = list.filter((word) => word.originalPhrase).length;
+        const practice = list.length - related;
+        const summary = [
+          related && `${related} from your dictations`,
+          practice && `${practice} for general practice`,
+        ].filter(Boolean).join(" · ");
+        const aiCount = list.filter((word) => word.aiExample).length;
+        const aiStatus = aiCount ? ` · ${aiCount} AI examples` : s?.llmModel?.trim() && list.length ? " · AI examples unavailable" : "";
+        toast((summary && summary + aiStatus) || "No eligible words left in this batch. A new dictation can open up more suggestions.");
       },
       (e) => {
         setBusy(false);
@@ -153,7 +155,7 @@ export function Vocabulary() {
       <div className="page__head row-between" style={{ alignItems: "flex-end" }}>
         <div>
           <h1>Word Coach</h1>
-          <p className="sub">Explore words from your recent dictations. Each discovery refreshes the suggestions. Save words to keep them.</p>
+          <p className="sub">Discover fresh thesaurus words for your dictations and general practice. Your local model can add usage examples.</p>
         </div>
         <div className="actions">
           <button className="btn btn--primary btn--sm" disabled={busy || !s || s.vocabPaused} onClick={discover}>
@@ -167,7 +169,7 @@ export function Vocabulary() {
           <div className="field">
             <span className="field__label">
               <span>Register</span>
-              <span className="field__hint">Preferred tone or rarity for the next batch</span>
+              <span className="field__hint">{s.vocabRegister === "advanced" ? "Words occurring less than once per million in the English frequency data" : "Preferred tone for the next batch"}</span>
             </span>
             <span className="field__control">
               <Select

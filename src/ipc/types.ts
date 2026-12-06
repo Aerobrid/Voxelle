@@ -142,7 +142,7 @@ export interface Settings {
   translateEngine: "auto" | "whisper-to-english" | "local-llm";
 
   vocabPaused: boolean;
-  vocabRegister: "everyday" | "academic" | "literary" | "technical" | "historical" | "advanced";
+  vocabRegister: "any" | "everyday" | "academic" | "literary" | "technical" | "historical" | "advanced";
 
   assistantHotkey: string | null;
   approvedFolders: string[];
@@ -232,6 +232,7 @@ export interface VocabWord {
   originalPhrase: string;
   reason: string;
   differences: string;
+  aiExample: boolean;
   status: "suggested" | "saved" | "known" | "learned" | "practiced" | "dismissed";
   practiceCount: number;
   updatedAt: string;
