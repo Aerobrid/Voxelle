@@ -520,8 +520,8 @@ at `MAX_RECORDING_SECS` (900 s) in the capture service.
     `save_translations_in_history` is on). The id is `h{unix-micros}-{counter}`. The raw
     transcript is always the recognizer output; the edit goes in `edited_text`. Then
     `apply_retention` runs.
-14. `sanitize_for_insertion` (removes control characters except tab, newline and carriage return,
-    and trims trailing newlines), then `inserter.insert`.
+14. `sanitize_for_insertion` (normalizes line breaks to `\n`, removes other control characters
+    except tab, and trims trailing whitespace), then `inserter.insert`.
 15. Maps the outcome to `Inserted`, `CopiedOnly` or `InsertError` (generation-guarded), sets the
     inserter's message if any, and emits (state `completed` or `failed`).
 16. Logs a timing line to stderr and emits `dictation_result` with the full `DictationResult`.
@@ -543,8 +543,11 @@ at `MAX_RECORDING_SECS` (900 s) in the capture service.
    push-to-talk Ctrl does not turn typed text into shortcuts). If the keys are still down it
    falls back to copy-only.
 4. The strategy runs:
-   - **Type**: `type_unicode` sends `KEYEVENTF_UNICODE` events in chunks of 200 characters with
-     2 ms pauses. Method `"typed"`.
+   - **Type**: `type_unicode` sends `KEYEVENTF_UNICODE` events in chunks of 200 input events
+     with 2 ms pauses. Method `"typed"`. If Windows accepts only part of the events after some
+     text has already been typed, the inserter falls back to copy-only with an explanation
+     (pasting would duplicate the typed start). If nothing was typed yet, it falls back to
+     pasting.
    - **Paste**:
      1. Reads the target's UI Automation value (if any).
      2. Snapshots the clipboard.
@@ -724,7 +727,9 @@ file (size plus mtime stamp).
 - `GPU_COMPILED = cfg!(feature = "gpu-vulkan")`; `GPU_BACKEND = Some("Vulkan")` in that build.
 - `WhisperBackend::new()` installs whisper.cpp logging hooks.
 - `load()`:
-  - is a no-op if the same path is already loaded with the same GPU setting;
+  - is a no-op if the same path is already loaded with the same requested GPU setting. The
+    requested setting is tracked separately from `gpu_active`, so after a CPU fallback the failing
+    GPU is not retried on every dictation;
   - errors if the file is missing;
   - when GPU is requested, tries GPU (with flash attention) and then CPU, reporting both errors
     if both fail;
@@ -734,7 +739,8 @@ file (size plus mtime stamp).
   - validates the language code (2 to 5 lowercase ASCII letters) and forces `en` on English-only
     models;
   - uses greedy decoding (`best_of` 1) with no context and no timestamps;
-  - passes the dictionary hint as the initial prompt;
+  - passes the dictionary hint as the initial prompt (`set_dictionary_hint` replaces control
+    characters with spaces, because an interior NUL would make whisper-rs panic);
   - suppresses non-speech tokens;
   - checks the cancel flag through whisper's abort callback;
   - drops segments with no-speech probability above `NO_SPEECH_DROP` (0.6);
@@ -792,7 +798,8 @@ Invariant: after `cancel`, a failure, or a disconnect, the microphone is release
 | Item | Description |
 |---|---|
 | `CleanupOptions { punctuation, auto_capitalize, remove_filler_words }` | From settings. |
-| `apply(text, opts)` | Removes fillers (uh, um, erm, er, ah, hmm and variants) when enabled; strips sentence punctuation when `punctuation` is false; lowercases the first letter when `auto_capitalize` is false (acronyms preserved). |
+| `CleanupOptions.english` | Set by `stop` to true when the detected language is English or unknown. |
+| `apply(text, opts)` | When `remove_filler_words` is on, removes fillers. Fillers are uh, umm, erm, hmm and variants; when `english` is set, also um, er, ah and ahh (real words in other languages). A filler that ended a sentence moves its sentence end onto the previous word. Strips sentence punctuation when `punctuation` is false. Lowercases the first letter when `auto_capitalize` is false, preserving acronyms and the pronoun "I". |
 | `DictionaryRule { spoken, term }`, `apply_dictionary(text, rules)` | Longest pattern first, case-insensitive, at word boundaries. A rule with `spoken` replaces that phrase with `term` (capitalized at sentence start). A term-only rule normalizes variants of the term (hyphen, space, and, for terms of at least 6 characters, collapsed spellings) to its exact spelling. |
 | `SnippetRule { trigger, expansion }`, `SnippetMatch { Exact, Expanded, Unchanged }`, `apply_snippets(text, rules)` | Whole-utterance trigger (ignoring trailing punctuation) gives `Exact(expansion)`; otherwise inline replacement, dropping a following period when the expansion is a URL or email. `into_text()` returns the resulting text. |
 
@@ -804,7 +811,7 @@ Invariant: all of this is deterministic and local; none of it touches the raw tr
 |---|---|
 | `InsertOutcome` | `Inserted`, `CopiedOnly`, `Failed` (serialized `inserted`, `copied-only`, `failed`). |
 | `InsertResult { outcome, method, message }`, `InsertResult::failed(..)` | Result type. |
-| `sanitize_for_insertion(text)` | Removes control characters except `\t`, `\n`, `\r`; trims trailing newlines. |
+| `sanitize_for_insertion(text)` | Normalizes every line break (CRLF, lone CR, U+2028, U+2029) to `\n`, removes control characters except `\t` and `\n`, and trims trailing whitespace. Normalizing lone CRs matters because `choose_strategy`'s terminal rule looks for `\n`. |
 | `copy_text(text)` | Sanitizes and copies (Windows). Errors on other platforms. |
 | `TextInserter` trait | `insert(text) -> InsertResult`, `describe()`. |
 | `UnsupportedInserter` | Always `Failed`. |
@@ -886,7 +893,7 @@ and Assistant unset.
 | `guard_egress(offline, host, allowlist)` | Host-only check. |
 | `guard_url(offline, url, allow_loopback, allowlist, allow_any_remote)` | Accepts only http and https. Loopback hosts are allowed (even offline) when `allow_loopback` is set. Remote hosts require `offline = false`, https, and an allowlist match (`*.` suffix patterns) or `allow_any_remote`. |
 | `MODEL_DOWNLOAD_HOSTS` | `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `cas-bridge.xethub.hf.co`. |
-| `download_file_verified(offline, url, dest, expected_size, expected_sha256, max_bytes, cancel, progress)` | Guards the URL with `MODEL_DOWNLOAD_HOSTS`. Downloads to `<dest>.part` with WinHTTP in 64 KB reads, enforcing `max_bytes` and checking `cancel`, then checks size and SHA-256 and renames into place. Returns the hex SHA-256. Errors on non-Windows platforms. |
+| `download_file_verified(offline, url, dest, expected_size, expected_sha256, max_bytes, cancel, progress)` | Guards the URL with `MODEL_DOWNLOAD_HOSTS`. Downloads to `<dest>.part` with WinHTTP in 64 KB reads, enforcing `max_bytes` and checking `cancel`; any non-2xx final status is an error. Then checks size and SHA-256 and renames over the destination (no delete first, so a failed rename keeps the old file). Returns the hex SHA-256. Errors on non-Windows platforms. |
 
 The module is the intended single gate for network egress. The LLM client (`llm`) uses
 `guard_url` for its endpoint but performs its own HTTP through `reqwest`.
@@ -928,7 +935,7 @@ Invariant: `history.raw_transcript` cannot be updated. A database trigger aborts
 | `CleanupAction` | `Light` (`"light"` or `"cleanup"`), `Full`, `Concise`, `Professional`, `Casual`; `parse`. |
 | `LlmProvider` trait | `is_local()`, `complete(system, user, cancel)`. No tool interface exists on this trait. |
 | `HttpLlmProvider::new(cfg)`, `health_check()` | Health uses `/api/tags` (Ollama) or `/v1/models` (OpenAI-compatible). |
-| `complete` | Ollama `/api/chat` with streaming NDJSON; OpenAI-compatible `/v1/chat/completions` without streaming. Connect timeout 5 s, read timeout 180 s, `no_proxy`. Polls cancellation every 35 ms and strips `<think>` blocks. |
+| `complete` | Ollama `/api/chat` with streaming NDJSON, or OpenAI-compatible `/v1/chat/completions` without streaming. Limits and guards: `no_proxy`, redirects disabled, connect timeout 5 s, read timeout 180 s, whole-request timeout 360 s, 4096 tokens requested (`num_predict` / `max_tokens`), 64 KB output cap. A reply cut off at the length limit, or an Ollama stream that ends without `done`, is an error rather than a partial answer. Polls cancellation every 35 ms and strips `<think>` blocks (an unclosed one drops the rest). |
 | `cleanup_system_prompt(action, custom)`, `run_cleanup(provider, action, text, custom, cancel)` | The transcript is wrapped in `<transcript>` tags. |
 | `cleanup_history_entry(store, provider, id, text, action, custom, cancel)` | Runs cleanup and writes only `edited_text`. |
 
@@ -971,7 +978,7 @@ those two values was not confirmed and they may behave like `any`.
 | `hash_args(tool, args)` | SHA-256 of `tool + "\n" + JSON(args)`. |
 | `authorize(store, tool, args, allow_auto_writes, approval_token)` | Logs every decision to `policy_audit_log`. A supplied token must match (single use, not expired, same tool and argument hash) or the call is denied. Read is allowed. Write is allowed when `allow_auto_writes`; otherwise `NeedsApproval` with a fresh token. Unknown tools are denied. |
 | `is_forbidden_path(path, forbidden_roots)` | Refuses paths containing `.ssh`, `.gnupg`, `.aws`, `id_rsa`, `id_ed25519`, `voxelle.db` (and `-wal`, `-shm`), `.env`, `settings.local.json` (substring match), or inside a forbidden root. |
-| `resolve_approved_path(requested, approved, forbidden_roots)` | Lexical normalization (rejects relative paths, `\\.\` and `\\?\` prefixes, `:` inside components, and `..` above the root), a lexical containment check, canonicalization, the forbidden check, a re-check of containment against the canonical approved root (directory or exact file), and a regular-file check. Every refusal returns the same message so it cannot be used to probe for file existence. |
+| `resolve_approved_path(requested, approved, forbidden_roots)` | Runs these checks in order: (1) lexical normalization, which rejects relative paths, `\\.\` and `\\?\` prefixes, `:` inside components (alternate data streams), and `..` above the root; (2) a lexical containment check against the approved roots before any filesystem access, so UNC or device paths never cause I/O; (3) canonicalization; (4) the forbidden check; (5) a re-check of containment against the canonical approved root (directory, or exact file); (6) a regular-file check. Steps 1 to 5 return one shared message, so missing and outside files look the same; step 6 has its own message. |
 | `validate_approved_entry(path, forbidden_roots)` | Validates a folder or file before it is added to `approved_folders`. |
 | `cap_output(text)` | Truncates tool output to `MAX_TOOL_OUTPUT_BYTES`. |
 
@@ -1022,7 +1029,10 @@ HTTP request checks, in order:
 | Method is POST | 405 |
 | Body at most 64 KB | 413 |
 
-A successful request gets 200, or 204 for a notification. CORS headers echo only a validated
+In addition, the request line and each header line are capped at 8 KB (`MAX_HTTP_LINE_BYTES`);
+an over-long line drops the connection. More than 64 headers gets 431. Each connection has a
+15 s overall timeout (`HTTP_CONNECTION_TIMEOUT`). A successful request gets 200, or 204 for a
+notification. CORS headers echo only a validated
 loopback origin.
 
 ### 5.17 `overlay` and `tray`
@@ -1428,16 +1438,19 @@ policy; differences are called out.
   from the UI, accepts only catalog ids, accepts only https URLs on `MODEL_DOWNLOAD_HOSTS`, caps the
   size, and verifies the pinned SHA-256 before the file is renamed into place.
 - **LLM endpoints** must be loopback (`127.0.0.1`, `localhost`, `::1`); `validate_endpoint` refuses
-  anything else, and the client is built with `no_proxy`.
+  anything else. The client is built with `no_proxy` and with redirects disabled, so a local
+  server cannot forward the transcript elsewhere.
 - **The MCP HTTP server** binds `127.0.0.1` only.
 - **Offline mode is not wired.** `Settings::offline_mode` defaults to true, but no runtime code
   reads it. `commands::download_model` passes a hard-coded `false` as the offline argument to
   `download_file_verified`, so the consent flag is the only gate on downloads. The LLM guard passes
   `false` too, but that path is loopback-only regardless. There is no UI control for offline mode.
-- **Redirects are not re-validated.** The WinHTTP download code does not set a redirect policy, so
-  WinHTTP's default redirect handling applies and redirect targets are not re-checked by
-  `guard_url`. The allowlist includes a Hugging Face storage host, which suggests redirects are
-  expected. The SHA-256 check still protects integrity.
+  `docs/feature-status.md` and `docs/decisions.md` record the download behavior as a known,
+  deliberate choice (consent is the opt-in).
+- **Download redirects are not re-validated.** WinHTTP follows redirects itself (the code says so
+  in `stream_https_to_file`), and redirect targets are not passed back through `guard_url`; only
+  the final status is checked. The allowlist includes a Hugging Face storage host, which suggests
+  redirects are expected. The SHA-256 check still protects integrity.
 - **No telemetry.** No code sends telemetry, and no analytics libraries are present.
 
 ### 9.4 LLM use
@@ -1445,6 +1458,8 @@ policy; differences are called out.
 - Cleanup, translation, and Word Coach examples call `LlmProvider::complete` with a system and a
   user message only. The trait has no tool interface, so these calls cannot use tools.
 - Transcripts are wrapped in tags (`<transcript>`) and treated as content.
+- Replies are capped (4096 tokens requested, 64 KB accepted, 360 s total). Truncated or
+  unfinished replies are rejected rather than inserted.
 - `<think>` blocks are stripped from replies.
 - AI output never replaces the raw transcript.
 
@@ -1468,10 +1483,12 @@ policy; differences are called out.
     setting-level opt-in that differs from the per-call rule.
 - **File access** (`read_approved_file`):
   - only inside `approved_folders`, via `resolve_approved_path`;
-  - device paths, relative paths and traversal are rejected;
+  - device paths, relative paths, alternate data streams and traversal are rejected;
+  - containment is checked lexically before any filesystem access, so UNC paths cannot trigger
+    network I/O;
   - the target must be a regular file outside the forbidden roots and not matching the forbidden
     patterns;
-  - refusals use a uniform message;
+  - refusals use a shared message, so missing and outside files look the same;
   - size and decompression caps apply.
 
   The forbidden-pattern check is a substring match, so it is broader than intended in some cases
@@ -1479,14 +1496,18 @@ policy; differences are called out.
 
 ### 9.6 HTTP MCP server
 
-Covered in section 5.16: loopback bind, Host and Origin validation (DNS-rebinding and browser
-cross-origin protection), a bearer token compared in constant time, POST only, and a 64 KB body
-limit. The token is stored in `kv_meta` and shown to the user, who can reveal, copy and rotate
+Covered in section 5.16:
+
+- loopback bind;
+- Host and Origin validation (DNS-rebinding and browser cross-origin protection);
+- a bearer token compared in constant time;
+- POST only;
+- a 64 KB body limit, header line and count limits, and a 15 s connection timeout. The token is stored in `kv_meta` and shown to the user, who can reveal, copy and rotate
 it.
 
 ### 9.7 Text insertion
 
-- Text is sanitized of control characters.
+- Text is sanitized of control characters, and every line-break form is normalized to `\n`.
 - Insertion never goes to password fields, Voxelle's own window, or elevated windows from a
   non-elevated process.
 - Multi-line text is never typed into terminals.
@@ -1508,8 +1529,9 @@ it.
 ### 10.1 Rust
 
 Unit tests live in `#[cfg(test)]` modules inside each source file. At the time of writing there
-are about 145 `#[test]` functions in `src-tauri/src` plus 4 in `src-tauri/tests/asr_model.rs`.
-Counts change frequently; use `cargo test -- --list` for the current number.
+are about 148 `#[test]` functions in `src-tauri/src` plus 4 in `src-tauri/tests/asr_model.rs`.
+Counts change frequently; use `cargo test -- --list` for the current number. The table
+summarizes each module's tests by area; read the test modules for exact coverage.
 
 | Area | What is tested |
 |---|---|
@@ -1517,7 +1539,7 @@ Counts change frequently; use `cargo test -- --list` for the current number.
 | `audio` | Downmix, level mapping, peak frame dBFS, resampler accuracy and lengths. |
 | `asr`, `asr::whisper`, `asr::wer` | Segment joining and annotation removal, language-code validation, thread count, WER math. |
 | `postprocess` | Fillers, punctuation and capitalization options, dictionary matching rules, snippet exact and inline expansion. |
-| `insert` | `sanitize_for_insertion`, `choose_strategy` for every target kind; Windows window-class classification. Two real-clipboard tests in `insert/windows.rs` are `#[ignore]`d (run with `cargo test -- --ignored` on a desktop session). |
+| `insert` | `sanitize_for_insertion` (including lone carriage returns), `choose_strategy` for every target kind; Windows window-class classification. Two real-clipboard tests in `insert/windows.rs` are `#[ignore]`d (run with `cargo test -- --ignored` on a desktop session). |
 | `hotkeys`, `hotkeys::capture` | Parsing and formatting, shortcut rules (including layout chords), duplicates, repair, matcher behavior (combos, modifier-only push-to-talk, chords, Win masking, Cancel only while active), recorder outcomes. |
 | `hotkeys::windows` | `test_hook_install_and_reinstall` installs a real low-level hook; it is not ignored, so `cargo test` on Windows touches the real keyboard hook briefly. |
 | `models` | Catalog integrity, user file-name rules, GGML header inspection, verification, recommendation. |
@@ -1526,9 +1548,9 @@ Counts change frequently; use `cargo test -- --list` for the current number.
 | `llm` | Endpoint validation (loopback only), `<think>` stripping, action parsing. |
 | `translate` | Whisper-translate eligibility and readiness errors. |
 | `vocab` | Report statistics, lexicon lookups, discovery ranking and batching, register filtering, LLM example validation. |
-| `policy` | Approval token single use, expiry, and hash binding; approved-path resolution against traversal and forbidden paths. |
+| `policy` | Approval token handling and approved-path resolution against traversal and forbidden paths. |
 | `assistant` (`red_team_tests`) | Prompt-injection canary in untrusted context, refusal of self-approval, "latest transcript" lookup, docx/pdf text extraction. |
-| `mcp` | Host and Origin validation, JSON-RPC handling, tool allowlist. |
+| `mcp` | Host and Origin validation, bearer token, header line and count caps, JSON-RPC handling, tool allowlist. |
 
 `tests/asr_model.rs` (requires `VOXELLE_TEST_MODEL` and corpus audio):
 
@@ -1608,7 +1630,8 @@ permissions, not custom commands.
 3. If it is hosted elsewhere, the host must be added to `net::MODEL_DOWNLOAD_HOSTS` and
    `MODEL_SOURCE_BASE` must change. Treat that as a security-relevant change.
 4. Check that the model license is compatible and record it in `docs/dependencies.md`.
-5. Run the `models` tests; the catalog tests check entry consistency.
+5. Run the `models` tests and download the model once through the app to confirm the size and
+   hash match.
 
 Users can also drop any whisper.cpp `.bin` file into the model folder; it appears with a `file:`
 id without code changes.
@@ -1701,13 +1724,10 @@ id without code changes.
 11. **The forbidden-path check is a substring match** and can over-block (section 9.5).
 12. **Streaming transcription is not implemented.** `Capabilities::streaming` is always false;
     transcription starts after stop.
-13. **The test data names a third-party product.** It appears in test strings in
-    `postprocess.rs` and `storage/db.rs`. Repository policy is to avoid that name in committed
-    files, so these strings should be replaced with a neutral example.
-14. **The Assistant only receives voice prompts while its page is open.** If the user is on
+13. **The Assistant only receives voice prompts while its page is open.** If the user is on
     another section when an assistant voice prompt finishes, the main window is shown but the
     prompt is not run (inferred from the code; see section 6.3).
-15. **No end-to-end test covers a real voice.** The P0 definition of done still needs the manual
+14. **No end-to-end test covers a real voice.** The P0 definition of done still needs the manual
     run in `docs/manual-tests.md` (hotkey, speak, insert into another app, with networking
     disabled).
 
@@ -1717,24 +1737,28 @@ These statements in other documents do not match the code at the time of writing
 
 **`docs/architecture.md`**
 
-- It names the tables `dictation_history`, `models` and `migrations`. The real tables are
-  `history`, `model_facts`, and others (section 7.1), and versioning uses `PRAGMA user_version`.
-- It describes the hotkey adapter as using a Tauri global-shortcut plugin. The implementation is
-  its own low-level keyboard hook.
-- It mentions a sidecar-binary ASR fallback. None exists.
-- It treats the policy engine and assistant as deferred. Both are implemented.
-- It says only the model manager uses the network module. The LLM client also uses `guard_url`,
-  and does its own HTTP through `reqwest`.
-- It uses module paths (`core/...`, `ui/...`) that do not exist.
+- It says `VOXELLE_DATA_DIR` overrides the database location. Only the MCP stdio mode reads it
+  (`mcp::resolve_default_db_path`); the app itself always uses Tauri's app data directory.
+- It lists `cleanup_result` among the events. No Rust code emits it (section 12.2).
+- It says entering any terminal state releases the microphone. With keep-mic-ready on, the
+  stream stays open after a completed dictation for the configured time (`keep_mic_ready_secs`,
+  section 7).
+- It calls the model folder user-selectable. `model_dir` exists in settings, but there is no UI
+  to change it (section 12.2).
+- It says all network egress goes through `net/`. The LLM client uses `net::guard_url` for the
+  check but makes its own `reqwest` requests in `llm`.
 
 **`docs/feature-status.md`**
 
 - It describes a small seed dictionary plus a loader for `<model_dir>/dictionaries/*.{json,tsv}`.
   The code embeds a ~22k-entry lexicon and ignores that folder.
-- It lists a CUDA build (`gpu-cuda`). There is no such feature.
-- Its test counts are out of date.
+- It lists a CUDA build (`gpu-cuda`). There is no such Cargo feature.
+- Some test counts are out of date (for example, `vocab` now has 13 tests).
 
 **`README.md`**
 
-- It describes the end-to-end dictation loop as still being built. The loop is implemented on
-  Windows and awaits the manual real-voice verification.
+- It says the speech models range from tiny to large-v3-turbo. The built-in catalog starts at
+  base; a tiny model works only as a user-supplied `.bin`.
+- It lists retention limits under History. Retention works in the core, but there is no UI
+  control for it.
+
