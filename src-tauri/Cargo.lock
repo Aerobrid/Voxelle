@@ -4486,6 +4486,7 @@ version = "0.0.1"
 dependencies = [
  "chrono",
  "cpal",
+ "flate2",
  "hound",
  "reqwest",
  "rusqlite",

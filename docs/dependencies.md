@@ -36,6 +36,7 @@ Status legend: **planned** = intended, not yet added to a manifest · **added** 
 | reqwest | 0.13 (default-features off, `json`) | Local/loopback HTTP calls to Ollama / OpenAI-compatible endpoints | MIT OR Apache-2.0 | added, already in `Cargo.lock` via Tauri |
 | tokio | 1 (`rt`, `rt-multi-thread`, `net`, `io-util`, `time`, `sync`) | Async HTTP client runtime + loopback MCP HTTP server (`127.0.0.1` only) | MIT | added, already in `Cargo.lock` via Tauri |
 | url | 2 | Strict scheme/host parsing in `net::guard_url` and MCP Origin validation | MIT OR Apache-2.0 | added, already in `Cargo.lock` via Tauri |
+| flate2 | 1.1 | Bounded DEFLATE/zlib decompression for `.docx` / `.pdf` reading in assistant | MIT OR Apache-2.0 | added, already in `Cargo.lock` via Tauri |
 | hound (dev-dependency) | 3.5.1 | Read WAV corpus in the ASR benchmark tool only | Apache-2.0 | added (dev only, not shipped) |
 | rusqlite (feature `bundled`, builds libsqlite3-sys) | 0.40.2 | SQLite storage: settings, history, model facts; migrations; parameterized queries | MIT (rusqlite, libsqlite3-sys); SQLite itself public domain | added, verified 2026-10-14 |
 

@@ -128,18 +128,6 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
     save({ approvedFolders: s.approvedFolders.filter((f) => f !== folder) });
   };
 
-  const insertAnswer = () => {
-    if (!reply?.answer.trim()) return;
-    core.insertAssistantText(reply.answer).then(
-      (res) => {
-        if (res.outcome === "inserted") toast("Inserted at cursor", "ok");
-        else if (res.outcome === "copied-only") toast(res.message ?? "Copied to clipboard");
-        else toast(res.message ?? "Could not insert", "error");
-      },
-      (e) => toast(errorText(e), "error"),
-    );
-  };
-
   const mcpData: McpStatus | null = mcp.status === "ok" ? mcp.data : null;
   const parsedPort = Number(portInput);
 
@@ -290,9 +278,6 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
                   }
                 >
                   <IconCopy /> Copy
-                </button>
-                <button className="btn btn--sm" onClick={insertAnswer}>
-                  Insert at cursor
                 </button>
               </div>
             </div>
@@ -499,32 +484,35 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
       </section>
 
       <section className="section">
-        <div className="section__head">
-          <h2>Policy Audit Log</h2>
-          <button className="btn btn--ghost btn--sm" onClick={reloadAudit}>
-            Refresh
-          </button>
-        </div>
-        {audit.status === "ok" && audit.data.length === 0 && (
-          <div className="field__hint">No tool policy events recorded yet.</div>
-        )}
-        {audit.status === "ok" && audit.data.length > 0 && (
-          <div className="list">
-            {audit.data.slice(0, 12).map((row: AuditRecord, i) => (
-              <div key={`${row.createdAt}-${row.argsSha256}-${i}`} className="row">
-                <div className="row__top">
-                  <span className="row__main">
-                    <code>{row.toolName}</code> — {row.decision}
-                  </span>
-                  <span className="field__hint">{row.createdAt.slice(0, 19).replace("T", " ")}</span>
-                </div>
-                <div className="field__hint">
-                  {row.reason} · args <code>{row.argsSha256.slice(0, 12)}</code>
-                </div>
+        <details className="details">
+          <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+            Policy Audit Log{audit.status === "ok" ? ` (${audit.data.length})` : ""}
+          </summary>
+          <div style={{ marginTop: 10 }}>
+            <div className="actions" style={{ marginBottom: 8 }}>
+              <button className="btn btn--ghost btn--sm" onClick={reloadAudit}>
+                Refresh
+              </button>
+            </div>
+            {audit.status === "ok" && audit.data.length === 0 && (
+              <div className="field__hint">No tool policy events recorded yet.</div>
+            )}
+            {audit.status === "ok" && audit.data.length > 0 && (
+              <div className="list" style={{ maxHeight: 220, overflowY: "auto" }}>
+                {audit.data.slice(0, 8).map((row: AuditRecord, i) => (
+                  <div key={`${row.createdAt}-${row.argsSha256}-${i}`} className="row">
+                    <div className="row__top">
+                      <span className="row__main">
+                        <code>{row.toolName}</code> — {row.decision}
+                      </span>
+                      <span className="field__hint">{row.createdAt.slice(0, 19).replace("T", " ")}</span>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
-        )}
+        </details>
       </section>
     </>
   );
