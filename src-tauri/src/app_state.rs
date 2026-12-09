@@ -158,6 +158,17 @@ impl AppState {
         }
     }
 
+    /// Forget every model's measured speed (they were taken on hardware that is gone).
+    pub fn clear_speed_measurements(&self) {
+        let ids: Vec<String> = self.model_facts.lock().unwrap().keys().cloned().collect();
+        for id in ids {
+            self.update_facts(&id, |f| {
+                f.measured_rtf = None;
+                f.measured_backend = None;
+            });
+        }
+    }
+
     pub fn save_settings(&self, s: &Settings) -> Result<(), String> {
         self.store.save_settings(s).map_err(|e| e.to_string())
     }

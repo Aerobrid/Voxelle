@@ -88,9 +88,48 @@ export interface AsrCapabilities {
   gpuCompiled: boolean;
   /** GPU API in this build ("Vulkan"), null for CPU-only builds. */
   gpuBackend: string | null;
+  /** The GPU whisper.cpp would use on this machine now; null when none is usable. */
+  gpuDevice: string | null;
   gpuActive: boolean;
   streaming: boolean;
   multilingual: boolean;
+}
+
+export interface GpuDevice {
+  name: string;
+  integrated: boolean;
+  memoryMb: number;
+}
+
+export interface HardwareProfile {
+  gpus: string[];
+  cpu: string;
+}
+
+export interface HardwareChange {
+  before: HardwareProfile;
+  after: HardwareProfile;
+  detectedAt: string;
+}
+
+export interface HardwareStatus {
+  gpuCompiled: boolean;
+  gpuBackend: string | null;
+  /** Usable GPUs in the order whisper.cpp picks from (it uses the first). */
+  gpus: GpuDevice[];
+  cpu: string;
+  /** Hardware changed since an earlier run; cleared by dismissing or running the benchmark. */
+  change: HardwareChange | null;
+}
+
+export interface AutostartStatus {
+  /** False where starting at sign-in is not implemented yet. */
+  supported: boolean;
+  enabled: boolean;
+  /** Turned off in Task Manager / Settings > Apps > Startup. */
+  disabledBySystem: boolean;
+  /** The startup entry launches a different copy of Voxelle. */
+  otherCopy: string | null;
 }
 
 export interface InputDevice {

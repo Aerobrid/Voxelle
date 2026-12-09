@@ -5,7 +5,7 @@ import { errorText, useCore } from "../state/useCore";
 import { Gate } from "../components/Gate";
 import { Modal } from "../components/Modal";
 import { toast } from "../state/store";
-import { cpuAdvice, speedText } from "../state/derive";
+import { cpuAdvice, hardwareChangeText, speedText } from "../state/derive";
 
 function fmtSize(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -140,7 +140,8 @@ function InstalledCard({ m, recommended, onChange }: { m: ModelInfo; recommended
 
 export function ModelManager() {
   const [q, reload] = useCore(() => core.listModels(), []);
-  const [caps] = useCore(() => core.asrCapabilities(), []);
+  const [caps, reloadCaps] = useCore(() => core.asrCapabilities(), []);
+  const [hardware, reloadHardware] = useCore(() => core.hardwareStatus(), []);
   const [dir] = useCore(() => core.getModelDir(), []);
   const [settings] = useCore(() => core.getSettings(), []);
   const [consentModel, setConsentModel] = useState<ModelInfo | null>(null);
@@ -176,9 +177,13 @@ export function ModelManager() {
           measuredCpuRtf: selected.measuredBackend === "CPU" ? selected.measuredRtf : null,
           gpuActive: caps.data.gpuActive,
           gpuCompiled: caps.data.gpuCompiled,
+          gpuDetected: caps.data.gpuDevice != null,
           preferGpu: settings.data.preferGpu,
         })
       : null;
+  const hardwareChange = hardware.status === "ok" ? hardware.data.change : null;
+  const dismissHardwareNotice = () =>
+    core.dismissHardwareNotice().then(reloadHardware, (e) => toast(errorText(e), "error"));
   const openFolder = () => core.openModelFolder().catch((e) => toast(errorText(e), "error"));
 
   const startDownload = (m: ModelInfo) => {
@@ -208,6 +213,8 @@ export function ModelManager() {
         setBenchBusy(false);
         setBenchReport(rep);
         reload();
+        reloadCaps();
+        reloadHardware();
         toast(`Benchmarked ${rep.results.length} model(s)`);
       },
       (err) => {
@@ -235,11 +242,16 @@ export function ModelManager() {
           <div className="tile__label">Acceleration</div>
           <div className="tile__value">
             {caps.status === "ok"
-              ? caps.data.gpuCompiled
-                ? `GPU (${caps.data.gpuBackend ?? "Vulkan"}) · ${caps.data.gpuActive ? "active" : "ready"}`
-                : "CPU"
+              ? !caps.data.gpuCompiled
+                ? "CPU"
+                : caps.data.gpuDevice == null
+                  ? "CPU · no compatible GPU found"
+                  : caps.data.gpuActive
+                    ? `GPU (${caps.data.gpuBackend ?? "Vulkan"}) · active`
+                    : `CPU · GPU available`
               : "—"}
           </div>
+          {caps.status === "ok" && caps.data.gpuDevice && <div className="small muted">{caps.data.gpuDevice}</div>}
         </div>
         <div className="tile">
           <div className="tile__label">Model folder</div>
@@ -254,6 +266,21 @@ export function ModelManager() {
           </div>
         </div>
       </div>
+      {hardwareChange && (
+        <div className="notice notice--warn">
+          <div>{hardwareChangeText(hardwareChange)}</div>
+          <div className="actions" style={{ marginTop: 8 }}>
+            {q.status === "ok" && q.data.some((m) => m.installed) && (
+              <button className="btn btn--ghost btn--sm" disabled={benchBusy} onClick={runBenchmark}>
+                {benchBusy ? "Benchmarking…" : "Run benchmark"}
+              </button>
+            )}
+            <button className="btn btn--ghost btn--sm" onClick={dismissHardwareNotice}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       {advice && <div className="notice notice--warn">{advice}</div>}
       <Gate q={q}>
         {(models) => {

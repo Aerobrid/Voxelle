@@ -32,7 +32,8 @@ serde_json = "1"
 thiserror = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cpal = "0.18"
-whisper-rs = "0.16"
+# raw-api: re-exports the whisper-rs-sys bindings (already a dependency) for GPU device enumeration.
+whisper-rs = { version = "0.16", features = ["raw-api"] }
 sha2 = "0.11"
 rusqlite = { version = "0.40", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }

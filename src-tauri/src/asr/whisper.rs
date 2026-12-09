@@ -2,8 +2,11 @@
 //! (`gpu-vulkan`) and the caller asks for it, the GPU is tried first and a load
 //! failure falls back to CPU instead of leaving the user without dictation.
 
+use std::ffi::{c_char, CStr};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use serde::Serialize;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
 use super::{join_segments, AsrError, CancelToken, Capabilities, LoadOptions, SpeechBackend, Transcription};
@@ -14,6 +17,56 @@ pub const GPU_BACKEND: Option<&str> = if cfg!(feature = "gpu-vulkan") {
 } else {
     None
 };
+
+/// A GPU whisper.cpp can run on, as ggml reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuDevice {
+    pub name: String,
+    pub integrated: bool,
+    pub memory_mb: u64,
+}
+
+/// GPUs this build can use, in the order whisper.cpp picks from (it takes the first). ggml
+/// enumerates devices once per process, so a GPU added, removed or swapped is seen after a restart.
+/// Empty on CPU-only builds, without a GPU driver, or when the GPU lacks the features ggml needs.
+pub fn gpu_devices() -> &'static [GpuDevice] {
+    static DEVICES: OnceLock<Vec<GpuDevice>> = OnceLock::new();
+    DEVICES.get_or_init(|| if GPU_COMPILED { enumerate_gpus() } else { Vec::new() })
+}
+
+fn enumerate_gpus() -> Vec<GpuDevice> {
+    use whisper_rs::whisper_rs_sys as sys;
+    whisper_rs::install_logging_hooks();
+    let text = |p: *const c_char| -> Option<String> {
+        // SAFETY: ggml returns NUL-terminated strings owned by its process-lifetime registry.
+        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().trim().to_string())
+    };
+    let mut found = Vec::new();
+    // SAFETY: the device registry is initialized once (thread-safe static) and lives for the
+    // process; device handles stay valid for its lifetime.
+    unsafe {
+        for i in 0..sys::ggml_backend_dev_count() {
+            let dev = sys::ggml_backend_dev_get(i);
+            if dev.is_null() {
+                continue;
+            }
+            let kind = sys::ggml_backend_dev_type(dev);
+            let integrated = kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU;
+            if kind != sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU && !integrated {
+                continue;
+            }
+            let name = text(sys::ggml_backend_dev_description(dev))
+                .filter(|s| !s.is_empty())
+                .or_else(|| text(sys::ggml_backend_dev_name(dev)))
+                .unwrap_or_else(|| "GPU".into());
+            let (mut free, mut total) = (0usize, 0usize);
+            sys::ggml_backend_dev_memory(dev, &mut free, &mut total);
+            found.push(GpuDevice { name, integrated, memory_mb: (total / (1024 * 1024)) as u64 });
+        }
+    }
+    found
+}
 
 /// Segments whisper rates above this no-speech probability are discarded.
 const NO_SPEECH_DROP: f32 = 0.6;
@@ -109,9 +162,12 @@ impl SpeechBackend for WhisperBackend {
         }
         self.threads = opts.threads.max(1);
         let want_gpu = opts.use_gpu && GPU_COMPILED;
-        let (ctx, state, gpu_active) = match Self::try_load(model_path, want_gpu) {
-            Ok((c, s)) => (c, s, want_gpu),
-            Err(gpu_err) if want_gpu => {
+        // With no usable GPU whisper.cpp quietly runs on the CPU anyway; loading for the CPU
+        // outright keeps flash attention off (slower there) and reports the real backend.
+        let try_gpu = want_gpu && !gpu_devices().is_empty();
+        let (ctx, state, gpu_active) = match Self::try_load(model_path, try_gpu) {
+            Ok((c, s)) => (c, s, try_gpu),
+            Err(gpu_err) if try_gpu => {
                 // GPU init can fail (driver, VRAM). CPU fallback keeps dictation working.
                 let (c, s) = Self::try_load(model_path, false).map_err(|cpu_err| {
                     AsrError::LoadFailed(format!("gpu: {gpu_err}; cpu: {cpu_err}"))
@@ -212,6 +268,7 @@ impl SpeechBackend for WhisperBackend {
         Capabilities {
             gpu_compiled: GPU_COMPILED,
             gpu_backend: GPU_BACKEND,
+            gpu_device: gpu_devices().first().map(|d| d.name.clone()),
             gpu_active: self.loaded.as_ref().is_some_and(|l| l.gpu_active),
             streaming: false,
             multilingual: self.loaded.as_ref().is_some_and(|l| l.multilingual),

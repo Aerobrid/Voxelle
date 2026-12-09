@@ -15,7 +15,7 @@ Status legend: **planned** = intended, not yet added to a manifest · **added** 
 | Visual Studio C++ tools (VS 18) | MSVC 14.51 | proprietary (build tool only) | Rust MSVC linker + whisper.cpp C/C++ compile. verified present 2026-10-14 |
 | CMake | 4.2.1 | BSD-3 | Builds whisper.cpp. verified present |
 | Ninja (bundled with VS) | — | Apache-2.0 | CMake generator; avoids the cmake-crate /O2 bug and MAX_PATH (see decisions 2026-10-14) |
-| LLVM / libclang | 23.1.3 | Apache-2.0 WITH LLVM-exception | bindgen for whisper-rs-sys (bundled bindings are Linux-only). Installed 2026-10-14 via winget |
+| LLVM / libclang | 23.1.7 | Apache-2.0 WITH LLVM-exception | bindgen for whisper-rs-sys (bundled bindings are Linux-only). Installed 2026-10-14 via winget; reinstalled 2026-12-08 (23.1.7) after removal |
 | LunarG Vulkan SDK | 1.4.363.0 | Apache-2.0 (components per SDK `Licenses/`) | Headers + `glslc` to build whisper.cpp's Vulkan backend. Installed 2026-10-14 via winget. Not shipped |
 | WebView2 Runtime | 154.x | Microsoft (system component) | Tauri renderer on Windows. verified present |
 
@@ -28,7 +28,7 @@ Status legend: **planned** = intended, not yet added to a manifest · **added** 
 | thiserror | 1 | Error types across modules | MIT OR Apache-2.0 | added |
 | chrono | 0.4 | History timestamps (RFC 3339); default features off | MIT OR Apache-2.0 | added |
 | cpal | 0.18.2 | Cross-platform microphone capture | Apache-2.0 | added, verified 2026-10-14 |
-| whisper-rs | 0.16.0 | Rust bindings to whisper.cpp (local ASR) | Unlicense | added, verified 2026-10-14 |
+| whisper-rs | 0.16.0 | Rust bindings to whisper.cpp (local ASR). Feature `raw-api` (2026-12-08) only re-exports whisper-rs-sys, already a dependency, for GPU device enumeration; no new crates | Unlicense | added, verified 2026-10-14 |
 | whisper-rs-sys (bundles whisper.cpp + ggml) | 0.15.0 | Builds/links whisper.cpp | Unlicense; whisper.cpp/ggml MIT | added, verified (whisper.cpp `LICENSE` = MIT) |
 | sha2 | 0.11.1 | SHA-256 model integrity verification | MIT OR Apache-2.0 | added, verified |
 | windows / windows-core (Windows only) | 0.62.2 | Core Audio `IMMNotificationClient` hotplug (`Win32_Media_Audio`), consented HTTPS model download (`Win32_Networking_WinHttp`), UI Automation password/paste check (`Win32_UI_Accessibility`, `Win32_System_Variant`) | MIT OR Apache-2.0 | added, already in `Cargo.lock` |

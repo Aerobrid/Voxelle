@@ -8,12 +8,14 @@ import type {
   AssistantReply,
   AsyncCleanupEvent,
   AuditRecord,
+  AutostartStatus,
   BenchmarkReport,
   CleanupResult,
   DictationResult,
   DictionaryEntry,
   DictionaryFile,
   DownloadProgress,
+  HardwareStatus,
   HistoryEntry,
   InputDevice,
   InsertResult,
@@ -203,4 +205,9 @@ export const core = {
   upsertDictionaryEntry: (id: string | null, spoken: string, term: string, enabled: boolean) =>
     call<DictionaryEntry>("upsert_dictionary_entry", { id, spoken, term, enabled }),
   deleteDictionaryEntry: (id: string) => call<boolean>("delete_dictionary_entry", { id }),
+
+  getAutostart: () => call<AutostartStatus>("get_autostart"),
+  setAutostart: (enabled: boolean) => call<AutostartStatus>("set_autostart", { enabled }),
+  hardwareStatus: () => call<HardwareStatus>("hardware_status"),
+  dismissHardwareNotice: () => call<void>("dismiss_hardware_notice"),
 };

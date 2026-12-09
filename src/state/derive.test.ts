@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { HistoryEntry, SessionSnapshot } from "../ipc/types";
-import { cpuAdvice, dayLabel, fmtMs, groupByDay, matchesQuery, median, speedText, stateLabel, todayStats, wordCount, wordsPerMinute } from "./derive";
+import type { AutostartStatus, HardwareChange, HardwareStatus, HistoryEntry, SessionSnapshot } from "../ipc/types";
+import { autostartHint, cpuAdvice, dayLabel, gpuHint, hardwareChangeText, fmtMs, groupByDay, matchesQuery, median, speedText, stateLabel, todayStats, wordCount, wordsPerMinute } from "./derive";
 
 const entry = (id: string, createdAt: string, raw: string, edited: string | null = null): HistoryEntry => ({
   id,
@@ -96,7 +96,7 @@ describe("timing helpers", () => {
 });
 
 describe("cpuAdvice", () => {
-  const base = { modelName: "Whisper Large v3 Turbo (Q5_0)", memoryMb: 1200, measuredCpuRtf: 8.15, gpuActive: false, gpuCompiled: true, preferGpu: false };
+  const base = { modelName: "Whisper Large v3 Turbo (Q5_0)", memoryMb: 1200, measuredCpuRtf: 8.15, gpuActive: false, gpuCompiled: true, gpuDetected: true, preferGpu: false };
   it("explains a heavy model on the CPU with the measured cost and a fix", () => {
     const a = cpuAdvice(base)!;
     expect(a).toContain("about 8.2× as long");
@@ -109,5 +109,45 @@ describe("cpuAdvice", () => {
   it("does not suggest the GPU switch when it is already on or unavailable", () => {
     expect(cpuAdvice({ ...base, preferGpu: true })).toContain("could not be initialized");
     expect(cpuAdvice({ ...base, gpuCompiled: false })).toContain("CPU-only");
+  });
+  it("says there is no GPU instead of blaming initialization or the switch", () => {
+    const a = cpuAdvice({ ...base, gpuDetected: false, preferGpu: true })!;
+    expect(a).toContain("No compatible GPU");
+    expect(cpuAdvice({ ...base, gpuDetected: false })).not.toContain("Enable Use GPU");
+  });
+});
+
+describe("hardware text", () => {
+  const hw = (gpus: string[], gpuCompiled = true): HardwareStatus => ({
+    gpuCompiled,
+    gpuBackend: gpuCompiled ? "Vulkan" : null,
+    gpus: gpus.map((name) => ({ name, integrated: false, memoryMb: 8192 })),
+    cpu: "Test CPU",
+    change: null,
+  });
+  it("names the GPU in use, or explains the CPU fallback", () => {
+    expect(gpuHint(hw(["NVIDIA GeForce GTX 1080"]), true)).toContain("Using NVIDIA GeForce GTX 1080");
+    expect(gpuHint(hw(["NVIDIA GeForce GTX 1080"]), false)).toContain("Available");
+    expect(gpuHint(hw([]), true)).toContain("No compatible GPU");
+    expect(gpuHint(hw([], false), true)).toContain("CPU only");
+  });
+  const change = (was: string[], now: string[], cpu = "Test CPU"): HardwareChange => ({
+    before: { gpus: was, cpu: "Test CPU" },
+    after: { gpus: now, cpu },
+    detectedAt: "2026-12-08T00:00:00Z",
+  });
+  it("describes GPU added, removed, swapped, and CPU changes", () => {
+    expect(hardwareChangeText(change([], ["AMD Radeon RX 7800 XT"]))).toMatch(/now available \(AMD Radeon RX 7800 XT\)/);
+    expect(hardwareChangeText(change(["NVIDIA GeForce GTX 1080"], []))).toMatch(/is gone.*CPU/);
+    expect(hardwareChangeText(change(["NVIDIA GeForce GTX 1080"], ["Intel Arc A770"]))).toMatch(/from NVIDIA GeForce GTX 1080 to Intel Arc A770/);
+    expect(hardwareChangeText(change(["X"], ["X"], "New CPU"))).toMatch(/processor changed to New CPU/);
+    expect(hardwareChangeText(change([], ["X"]))).toMatch(/run the benchmark/);
+  });
+  it("explains startup states", () => {
+    const a = (p: Partial<AutostartStatus>): AutostartStatus => ({ supported: true, enabled: false, disabledBySystem: false, otherCopy: null, ...p });
+    expect(autostartHint(a({ supported: false }))).toMatch(/Not available/);
+    expect(autostartHint(a({ disabledBySystem: true }))).toMatch(/Task Manager/);
+    expect(autostartHint(a({ enabled: true, otherCopy: "D:\\old\\voxelle.exe" }))).toMatch(/another copy: D:\\old\\voxelle\.exe/);
+    expect(autostartHint(a({ enabled: true }))).toMatch(/tray/);
   });
 });

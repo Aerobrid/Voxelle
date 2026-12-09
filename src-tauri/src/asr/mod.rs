@@ -4,7 +4,7 @@
 pub mod wer;
 mod whisper;
 
-pub use whisper::{default_threads, WhisperBackend, GPU_BACKEND, GPU_COMPILED};
+pub use whisper::{default_threads, gpu_devices, GpuDevice, WhisperBackend, GPU_BACKEND, GPU_COMPILED};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -31,6 +31,8 @@ pub struct Capabilities {
     pub gpu_compiled: bool,
     /// GPU API compiled in ("Vulkan"), if any.
     pub gpu_backend: Option<&'static str>,
+    /// The GPU whisper.cpp would use on this machine right now; None when there is none.
+    pub gpu_device: Option<String>,
     /// GPU is actually in use for the loaded model (false after a CPU fallback).
     pub gpu_active: bool,
     pub streaming: bool,

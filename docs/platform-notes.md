@@ -28,7 +28,14 @@ observed on this machine; otherwise "to verify on <platform>".
   window at the bottom centre of the primary monitor's work area.
 - **GPU:** whisper.cpp Vulkan backend (`--features gpu-vulkan`), verified on GTX 1080 / driver 582.28 /
   Vulkan 1.4.312. The Vulkan build imports `vulkan-1.dll`; machines without a Vulkan loader (some
-  VMs) need the CPU build until delay-loading is added.
+  VMs) need the CPU build until delay-loading is added. With a loader but no usable GPU, the
+  Vulkan build runs on the CPU and says so (verified with `GGML_VK_VISIBLE_DEVICES=" "`). GPUs are
+  enumerated once per process: a GPU installed, removed or swapped is picked up at the next start.
+- **Start at sign-in (implemented):** per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+  value `Voxelle` = `"<exe>" --autostart`; no admin rights. Task Manager's Startup apps toggle
+  writes `...\Explorer\StartupApproved\Run\Voxelle` (low bit of byte 0 set = disabled); Voxelle
+  reads it. A moved/reinstalled exe leaves the entry pointing at the old path; Settings says so.
+  macOS (LaunchAgent) and Linux (XDG `~/.config/autostart`) are not built yet.
 - **Building:** run cargo/tauri through `scripts\win-env.cmd` (Ninja + VS dev env). The default VS
   generator path produces an unoptimized whisper.cpp (~6x slower) — see decisions 2026-10-14.
 - **Packaging:** Tauri NSIS/MSI installer; WebView2 runtime required (present: 154.x).

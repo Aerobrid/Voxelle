@@ -320,3 +320,41 @@ Append-only record of non-obvious choices. Format: date — decision — why —
 - Model-download redirects are allowed but the final URL must pass the same allowlist as the
   first one. Forbidden file names match whole path components (exact or name prefix), not
   substrings.
+
+## 2026-12-08 — Start at sign-in
+- **Mechanism:** our own `autostart.rs` over `windows-sys` (registry feature already enabled), not
+  `tauri-plugin-autostart`: no new crates, and we need to read Task Manager's `StartupApproved`
+  flag, which the UI must show. Entry: `HKCU\...\CurrentVersion\Run\Voxelle` =
+  `"<exe>" --autostart`. Per-user, no admin rights.
+- **Source of truth:** the registry, read on every Settings load and window focus. Not stored in
+  the settings DB, because Task Manager / Settings > Apps > Startup can change it behind our back.
+  Turning it on in Voxelle is an explicit choice, so it also clears a Task Manager "off".
+- **Hidden start:** the main window is created hidden (`visible: false`) and shown in setup unless
+  the process was started with `--autostart`. If the tray icon fails, the window is shown anyway
+  so the user is never left with an invisible app. A second `--autostart` launch while running
+  does not pop the window.
+- **Default off.** The reference app turns launch-at-login on for new installs. Voxelle has no
+  installer yet and writing to the user's startup list without asking conflicts with the
+  privacy-first defaults; the toggle is one click in Settings. Revisit when an installer exists
+  (an installer checkbox would be the natural consent point).
+- **Other platforms:** reported as unsupported (switch disabled, labeled). macOS LaunchAgent and
+  XDG autostart are planned, not built (no way to test them here).
+
+## 2026-12-08 — GPU appears, disappears or changes after install
+- **Finding:** with "Use GPU" on and no usable GPU, whisper.cpp silently runs on the CPU, but
+  Voxelle reported "GPU active", hid the CPU advice, and loaded with flash attention (measured
+  slower on the CPU, 2026-10-17). Observed with `examples/gpu_probe.rs` and
+  `GGML_VK_VISIBLE_DEVICES=" "` (hides all Vulkan devices).
+- **Decision:** ask ggml which GPU/iGPU devices it can use (`gpu_devices()`, once per process,
+  same order whisper.cpp picks from). No device → load for the CPU outright. "Use GPU" stays a
+  preference (default on in GPU builds) and is never switched off automatically, so a GPU
+  installed later is used from the next launch without the user touching anything.
+- **Hardware fingerprint** (GPU names + CPU name) in `kv_meta`; on change, clear measured speeds
+  (they describe hardware that is gone) and show a notice with "Run benchmark". The selected model
+  is not changed automatically; the CPU advice explains when a heavy model now runs on the CPU.
+- **Not handled yet:** the Vulkan build hard-imports `vulkan-1.dll`. A PC with no Vulkan loader at
+  all (Microsoft Basic Display Adapter only, many VMs, or after a GPU driver wipe) cannot start
+  that build. Real GPU drivers (NVIDIA/AMD/Intel, including iGPU drivers) install the loader. Fix
+  before release: build ggml with dynamically loaded backends (`GGML_BACKEND_DL`) so Vulkan is a
+  plugin that is skipped when it can't load, or ship a CPU build next to the GPU build. Tracked in
+  feature-status.

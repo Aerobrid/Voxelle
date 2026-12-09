@@ -5,7 +5,23 @@ Status vocabulary (principles.md #8): **implemented** · **experimental** · **p
 observed working by a command that was run. "experimental" = code + unit tests exist, not yet
 observed end-to-end in the running app.
 
-_Last updated: 2026-12-06 (audit + hardening pass and UI v3 "graphite" restyle; see "2026-12-06 audit fixes" below). Previous: 2026-12-03 session 7 (P0 remaining items, P1–P5)._
+_Last updated: 2026-12-08 (start at sign-in; truthful GPU detection and hardware-change handling; see "2026-12-08" below). Previous: 2026-12-06 audit + hardening pass and UI v3 "graphite" restyle._
+
+## 2026-12-08 start at sign-in + GPU/hardware changes
+Evidence: `cargo test --lib --features gpu-vulkan` 158 passed / 0 failed / 2 ignored; `npm test`
+36 passed; `npm run build` OK. Real release app (GTX 1080) driven through its own UI/IPC over the
+WebView2 debug port; registry and window visibility read from outside the app.
+| Feature | Status | Evidence / notes |
+|---|---|---|
+| Start at sign-in toggle (Settings → Privacy & App), Windows | implemented | Real app: switch on → `HKCU\...\Run\Voxelle` = `"<exe>" --autostart`; off → value and Task Manager flag removed. 4 unit tests incl. a real-registry round trip on a scratch key. An actual Windows sign-in not performed (would need a logoff) |
+| Sign-in launch starts hidden in the tray; opening Voxelle again shows the same window | implemented | Real app started with the stored command line: 1 process, window hidden, model preloaded on GPU; a normal launch then showed that window (still 1 process). Tray icon itself not inspected |
+| Task Manager "Startup apps: Disabled" shown in Settings | implemented | `StartupApproved` flag set to 03… → switch off + "Turned off in Task Manager" after window focus; turning it on in Voxelle restored 02… |
+| Start at sign-in on macOS / Linux | unavailable | switch disabled with "Not available on this platform yet" |
+| Detect the GPU whisper.cpp will use; CPU load when there is none | implemented | `examples/gpu_probe.rs`: GTX 1080 found (210 ms) and active; with `GGML_VK_VISIBLE_DEVICES=" "` → no GPU, `gpu_active: false` (previously reported true while running on CPU with flash attention) |
+| Hardware change between runs (GPU added / removed / swapped, new CPU) → speeds reset + notice on Models | implemented | Real app: GPU hidden → "The GPU (NVIDIA GeForce GTX 1080) is gone…", tile "CPU · no compatible GPU found", CPU advice for Medium; GPU back → "A GPU is now available…", tile "GPU (Vulkan) · active"; Dismiss cleared it. 5 unit tests. Physical GPU swap not performed |
+| Use GPU hint names the device; Models tile shows device and real backend | implemented | Real app: "Using NVIDIA GeForce GTX 1080. Falls back to the CPU automatically." |
+| Vulkan build on a PC with no Vulkan loader (`vulkan-1.dll`) | open (release blocker) | The GPU build will not start there (Basic Display Adapter, many VMs). Fix planned: ggml dynamic backends or a separate CPU build (decisions.md 2026-12-08) |
+| A GPU added or removed while Voxelle is running | platform-limited | ggml enumerates devices once per process; picked up on the next start |
 
 ## 2026-12-06 audit fixes
 Behavior visible to the user is unchanged except where a bug produced wrong results. Evidence:
@@ -63,7 +79,7 @@ None of these were exercised by a person in the running app.
 | 0.1 | Clear mic-permission error | experimental | cpal PermissionDenied → message; not exercised |
 | 0.2 | whisper.cpp ASR behind `SpeechBackend` | implemented | `tests/asr_model.rs` transcribes corpus clip (WER ≤ 15%), 12-clip bench WER 2.0% |
 | 0.2 | CPU inference | implemented | bench: base p50 1.77 s / clip (after the /O2 build fix) |
-| 0.2 | GPU (Vulkan) + automatic CPU fallback | implemented (GPU) / experimental (fallback) | GTX 1080 Vulkan 12–27× faster (table below); fallback path written, not forced-tested |
+| 0.2 | GPU (Vulkan) + automatic CPU fallback | implemented (GPU, no-GPU path) / experimental (load-failure fallback) | GTX 1080 Vulkan 12–27× faster (table below); no usable GPU → CPU load observed 2026-12-08 (`gpu_probe`); fallback after a GPU load *error* written, not forced-tested |
 | 0.2 | Flash attention on GPU loads | implemented | Release bench 2026-10-17 Vulkan p50: Base 105 ms, Small 240 ms, Turbo 724 ms (was 144/299/947), WER unchanged; CPU keeps it off (measured slower) |
 | 0.2 | CUDA build | not pursued | No `gpu-cuda` Cargo feature exists. CUDA 12.4 rejected VS 2026 and CUDA 13 dropped the GTX 1080; Vulkan-only was decided (decisions.md 2026-10-17) |
 | 0.2 | CPU advice when a heavy model runs on the CPU | implemented | 3 unit tests; real app showed it with the measured 8.1× (GPU off, Turbo) |

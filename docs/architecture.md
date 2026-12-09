@@ -69,7 +69,14 @@ All Rust paths are under `src-tauri/src/`.
   resolution, hotplug notifications, level metering, optional keep-mic-ready, resampling to 16 kHz.
 - `asr/` — `SpeechBackend` trait (`load / transcribe / unload / capabilities`) + whisper.cpp
   implementation. CPU always; optional Vulkan GPU with CPU fallback (remembered, so a failing GPU
-  is not retried on every dictation).
+  is not retried on every dictation). `gpu_devices()` asks ggml which GPUs it can use (once per
+  process); with none, models load for the CPU outright and the UI reports the real backend.
+- `hardware.rs` — GPU list + CPU name saved in `kv_meta` each start. A change (GPU added, removed
+  or swapped, new CPU) clears per-model speed measurements and leaves a notice on Models until the
+  user dismisses it or re-runs the benchmark. The "Use GPU" setting is a preference, never reset.
+- `autostart.rs` (+ `winreg.rs`) — start at sign-in via the per-user Run key with `--autostart`
+  (the window stays hidden; tray only). The registry is the source of truth, including Task
+  Manager's `StartupApproved` "off" flag. Windows only; other platforms report unsupported.
 - `insert/` — `TextInserter` trait + Windows adapter. Pure `choose_strategy` picks type → paste →
   copy-only from the target (terminal, password field, elevated app, remote desktop, our own
   window). `sanitize_for_insertion` strips control characters and normalizes every line break so

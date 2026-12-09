@@ -39,6 +39,16 @@ OS/session, and actual result. "N/A yet" = feature not implemented. Never mark p
     h. Run a long CPU transcription (GPU off, Turbo), then use your shortcut → still works.
 14. **Your own model:** put a whisper.cpp `.bin` model in the model folder (Models → Open folder),
     press Rescan → it appears as "Your file"; Use this model → dictate → works.
+15. **Start at sign-in:** Settings → Start at sign-in on. Sign out and back in (or restart):
+    the Voxelle tray icon appears, no window opens, and the push-to-talk shortcut works in
+    Notepad. Click the tray icon → window opens. Task Manager → Startup apps → Voxelle →
+    Disable, then focus Voxelle's Settings → the switch is off and says Task Manager turned it
+    off. Turn it off in Voxelle → Voxelle disappears from Task Manager's list.
+16. **GPU changes:** with a GPU build, remove or disable the GPU driver (Device Manager → Display
+    adapters → Disable) and start Voxelle → Models shows the "GPU is gone" notice, the tile says
+    "CPU · no compatible GPU found", dictation still works. Re-enable it and restart → "A GPU is
+    now available" and the tile says GPU active. (Without touching drivers: start Voxelle with
+    `GGML_VK_VISIBLE_DEVICES` set to a single space.)
 
 ## Linux X11
 - As above; expect native paste via XTEST. Record results.
@@ -72,3 +82,5 @@ OS/session, and actual result. "N/A yet" = feature not implemented. Never mark p
 | 2026-10-17 | Windows / s4 | Recorder dialog in the real app (CDP): open → 15 s idle | PASS — "Stopped listening", no error. Refusal / conflict / saved states rendered via injected recorder events; physical keys not pressed (step 13 still needs a person) |
 | 2026-10-17 | Windows / s4 | User model (hard link of Base under a new name) | PASS — listed as "Your file", selected via the UI, core loaded it on GPU (1.9 s); link removed, Turbo re-selected |
 | 2026-10-17 | Windows / s4 | CPU advice on Models (GPU switched off, Turbo) | PASS — notice shows the measured 8.1×; GPU switched back on |
+| 2026-12-08 | Windows / s9 | Step 15 via the real app's UI (switch clicked through the DOM) + launching the stored Run command | PASS — entry written/removed; hidden start, 1 process, model on GPU; reopen shows window; Task Manager flag shown and cleared. Real sign-out/sign-in NOT done |
+| 2026-12-08 | Windows / s9 | Step 16 with `GGML_VK_VISIBLE_DEVICES=" "` (no driver change) | PASS — "GPU is gone" notice + CPU tile + CPU advice; normal restart → "GPU is now available", GPU active; Dismiss works |

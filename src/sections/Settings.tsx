@@ -1,6 +1,7 @@
 import { useState, useEffect, type ReactNode } from "react";
 import { core, onAudioDevicesChanged } from "../ipc/bridge";
-import type { Settings as SettingsT } from "../ipc/types";
+import type { AutostartStatus, Settings as SettingsT } from "../ipc/types";
+import { autostartHint, gpuHint } from "../state/derive";
 import { errorText, useCore } from "../state/useCore";
 import { Gate } from "../components/Gate";
 import { ShortcutRecorder } from "../components/ShortcutRecorder";
@@ -43,6 +44,10 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
 function SettingsForm({ initial }: { initial: SettingsT }) {
   const [s, setS] = useState(initial);
   const [devices, reloadDevices] = useCore(() => core.listInputDevices(), []);
+  const [autostartQ, reloadAutostart] = useCore(() => core.getAutostart(), []);
+  const [hardware] = useCore(() => core.hardwareStatus(), []);
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
   const [llmStatus, setLlmStatus] = useState<{ text: string; isLocal: boolean; models: string[] } | null>(null);
 
   useEffect(() => {
@@ -55,7 +60,10 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
       else unsub = fn;
     });
 
-    const onFocus = () => reloadDevices();
+    const onFocus = () => {
+      reloadDevices();
+      reloadAutostart(); // Task Manager may have changed it while we were in the background
+    };
     const media = typeof navigator !== "undefined" ? navigator.mediaDevices : null;
     media?.addEventListener?.("devicechange", onFocus);
     window.addEventListener("focus", onFocus);
@@ -66,7 +74,25 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
       media?.removeEventListener?.("devicechange", onFocus);
       window.removeEventListener("focus", onFocus);
     };
-  }, [reloadDevices]);
+  }, [reloadDevices, reloadAutostart]);
+
+  useEffect(() => {
+    if (autostartQ.status === "ok") setAutostart(autostartQ.data);
+  }, [autostartQ]);
+
+  const toggleAutostart = (enabled: boolean) => {
+    setAutostartBusy(true);
+    core.setAutostart(enabled).then(
+      (next) => {
+        setAutostartBusy(false);
+        setAutostart(next);
+      },
+      (e) => {
+        setAutostartBusy(false);
+        toast(`Not saved: ${errorText(e)}`, "error");
+      },
+    );
+  };
 
   /** Shortcut saves: the recorder dialog shows a refusal itself. */
   const saveShortcut = (patch: Partial<SettingsT>) => core.updateSettings(patch).then(setS);
@@ -143,7 +169,10 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             options={LANGUAGES.map(([value, label]) => ({ value, label }))}
           />
         </Row>
-        <Row label="Use GPU" hint="Faster transcription when supported; falls back to CPU automatically">
+        <Row
+          label="Use GPU"
+          hint={hardware.status === "ok" ? gpuHint(hardware.data, s.preferGpu) : "Faster transcription when supported; falls back to CPU automatically"}
+        >
           <Switch label="Use GPU" checked={s.preferGpu} onChange={(v) => save({ preferGpu: v })} />
         </Row>
         <Row label="Punctuation" hint="Include sentence punctuation">
@@ -258,6 +287,23 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
 
       <div className="group__title">Privacy & App</div>
       <div className="group">
+        <Row
+          label="Start at sign-in"
+          hint={
+            autostart ? (
+              autostartHint(autostart)
+            ) : autostartQ.status === "error" ? (
+              <span className="error">{autostartQ.error}</span>
+            ) : undefined
+          }
+        >
+          <Switch
+            label="Start at sign-in"
+            checked={autostart?.enabled ?? false}
+            disabled={!autostart?.supported || autostartBusy}
+            onChange={toggleAutostart}
+          />
+        </Row>
         <Row label="Save history" hint="Store spoken dictations locally on this device">
           <Switch label="Save history" checked={s.storeTranscripts} onChange={(v) => save({ storeTranscripts: v })} />
         </Row>

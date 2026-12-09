@@ -510,6 +510,10 @@ pub async fn benchmark_models(app: AppHandle) -> Result<BenchmarkReport, String>
                 .map(|r| (r.rtf * 5000.0).round() as u32)
         })
         .map(str::to_string);
+        if !results.is_empty() {
+            // This machine is measured again, so a "hardware changed" notice has done its job.
+            let _ = crate::hardware::dismiss(&state.store);
+        }
         Ok(BenchmarkReport {
             results,
             recommended_id,
@@ -1005,6 +1009,32 @@ pub fn delete_dictionary_entry(state: State<AppState>, id: String) -> Result<boo
         .store
         .delete_dictionary_entry(&id)
         .map_err(|e| e.to_string())
+}
+
+/// Whether Voxelle starts at sign-in, read from the OS each time (Task Manager can change it).
+#[tauri::command]
+pub fn get_autostart() -> crate::autostart::AutostartStatus {
+    crate::autostart::status()
+}
+
+#[tauri::command]
+pub async fn set_autostart(enabled: bool) -> Result<crate::autostart::AutostartStatus, String> {
+    blocking(move || crate::autostart::set(enabled)).await
+}
+
+/// Off the UI thread: the first GPU lookup initializes the graphics driver.
+#[tauri::command]
+pub async fn hardware_status(app: AppHandle) -> Result<crate::hardware::HardwareStatus, String> {
+    blocking(move || {
+        use tauri::Manager;
+        Ok(crate::hardware::status(&app.state::<AppState>()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn dismiss_hardware_notice(state: State<AppState>) -> Result<(), String> {
+    crate::hardware::dismiss(&state.store)
 }
 
 #[cfg(test)]

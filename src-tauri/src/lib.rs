@@ -4,8 +4,10 @@ pub mod app_state;
 pub mod asr;
 pub mod assistant;
 pub mod audio;
+pub mod autostart;
 pub mod commands;
 pub mod dictation;
+pub mod hardware;
 pub mod hotkeys;
 pub mod insert;
 pub mod llm;
@@ -20,6 +22,8 @@ pub mod storage;
 pub mod translate;
 pub mod tray;
 pub mod vocab;
+#[cfg(windows)]
+pub mod winreg;
 
 use tauri::{Emitter, Manager};
 
@@ -35,6 +39,7 @@ fn platform_inserter() -> Box<dyn insert::TextInserter> {
 /// First run: with no model chosen, pick the recommended installed one for this build (P0 §0.2).
 fn select_default_model(state: &AppState) {
     let dir = state.model_dir();
+    let has_gpu = !asr::gpu_devices().is_empty();
     let mut settings = state.settings.lock().unwrap();
     if settings.selected_speech_model_id.is_some() {
         return;
@@ -44,7 +49,7 @@ fn select_default_model(state: &AppState) {
         .filter(|e| models::is_installed(&dir, e))
         .map(|e| e.id)
         .collect();
-    let gpu = settings.prefer_gpu && asr::GPU_COMPILED;
+    let gpu = settings.prefer_gpu && has_gpu;
     if let Some(id) = models::recommend(&installed, |id| models::reference_p50_ms(id, gpu)) {
         settings.selected_speech_model_id = Some(id.to_string());
         let _ = state.save_settings(&settings);
@@ -54,24 +59,46 @@ fn select_default_model(state: &AppState) {
 pub fn run() {
     tauri::Builder::default()
         // Must be first: a second launch hands over to the running instance and exits.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A sign-in launch while already running (e.g. a second startup entry) stays quiet.
+            if !args.iter().any(|a| a == autostart::LAUNCH_ARG) {
+                tray::show_main(app);
+            }
+        }))
         .setup(|app| {
             let model_dir = app.path().app_local_data_dir()?.join("models");
             std::fs::create_dir_all(&model_dir)?;
             let db_path = app.path().app_data_dir().ok().map(|d| d.join("voxelle.db"));
             app.manage(AppState::new(model_dir, platform_inserter(), db_path));
             let state = app.state::<AppState>();
-            select_default_model(&state);
             state.apply_retention();
-            dictation::preload_selected_model(app.handle());
+            // Off the setup thread: finding GPUs initializes the Vulkan driver (can take a while).
+            let startup = app.handle().clone();
+            std::thread::spawn(move || {
+                let state = startup.state::<AppState>();
+                if let Some(change) = hardware::check_at_startup(&state) {
+                    let _ = startup.emit("hardware_changed", change);
+                }
+                select_default_model(&state);
+                dictation::preload_selected_model(&startup);
+            });
             let notify_app = app.handle().clone();
             audio::watch_device_changes(move || {
                 let _ = notify_app.emit("audio_devices_changed", ());
             });
             let bindings = hotkeys::Bindings::from_settings(&state.settings.lock().unwrap())
                 .unwrap_or_default();
-            if let Err(e) = tray::create(app.handle()) {
-                eprintln!("[voxelle] tray icon unavailable: {e}");
+            let tray_ok = match tray::create(app.handle()) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("[voxelle] tray icon unavailable: {e}");
+                    false
+                }
+            };
+            // The window is created hidden. A sign-in launch stays in the tray, unless there is
+            // no tray icon to reopen it from.
+            if !autostart::launched_at_login() || !tray_ok {
+                tray::show_main(app.handle());
             }
             if let Err(e) = overlay::create(app.handle()) {
                 eprintln!("[voxelle] recording indicator unavailable: {e}");
@@ -157,6 +184,10 @@ pub fn run() {
             commands::list_dictionary_entries,
             commands::upsert_dictionary_entry,
             commands::delete_dictionary_entry,
+            commands::get_autostart,
+            commands::set_autostart,
+            commands::hardware_status,
+            commands::dismiss_hardware_notice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voxelle");
