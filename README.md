@@ -5,14 +5,6 @@ types what you said into whatever app has the cursor. Speech recognition runs on
 GPU. There is no account, no subscription, no cloud transcription and no telemetry. Your audio and
 transcripts stay on your machine.
 
-> **Status: pre-release (0.0.1).** Every feature below is built and covered by automated tests.
-> Several still need a person to try them end to end on real hardware before they are called
-> finished. [`docs/feature-status.md`](docs/feature-status.md) lists every feature with the evidence
-> behind it. Features that do not exist yet are labeled *planned* in the app; nothing is faked.
-> Windows is the primary platform today. On Linux and macOS, text insertion, global shortcuts,
-> clipboard copy and in-app model downloads are not implemented yet. The app reports this
-> instead of pretending (see [`docs/platform-notes.md`](docs/platform-notes.md)).
-
 ## What it does
 
 | Area | What you get |
