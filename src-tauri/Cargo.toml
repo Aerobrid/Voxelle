@@ -1,6 +1,6 @@
 [package]
 name = "voxelle"
-version = "0.0.1"
+version = "0.1.0"
 description = "Voxelle — local, private-first offline dictation & voice AI."
 authors = ["Voxelle"]
 edition = "2021"
