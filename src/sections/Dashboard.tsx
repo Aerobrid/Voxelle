@@ -121,6 +121,11 @@ export function Dashboard() {
   const [error, setError] = useState<string | null>(null);
   const orbRef = useRef<HTMLButtonElement>(null);
 
+  // Clear stale UI errors when a new session starts (including via global hotkey).
+  useEffect(() => {
+    setError(null);
+  }, [snapshot.generation]);
+
   const run = (p: Promise<unknown>) => {
     setError(null);
     p.catch((e) => {
@@ -218,8 +223,10 @@ export function Dashboard() {
             ) : null}
           </p>
         ) : null}
-        {snapshot.message && <p className="hero__msg muted">{snapshot.message}</p>}
-        {error && <p className="hero__msg error">{error}</p>}
+        {snapshot.message && (
+          <p className={`hero__msg ${s === "failed" ? "error" : "muted"}`}>{snapshot.message}</p>
+        )}
+        {error && error !== snapshot.message && <p className="hero__msg error">{error}</p>}
       </div>
 
       <div className="stats">
