@@ -138,7 +138,9 @@ pub fn start_mode(app: &AppHandle, mode: crate::app_state::SessionMode) -> Resul
 fn spawn_level_monitor(app: AppHandle, generation: u64) {
     let started = Instant::now();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(50));
+        // Match the overlay/orb animation cadence (~15 Hz) and skip Win32 overlay visibility
+        // queries on every level tick since the overlay is already shown for this state.
+        std::thread::sleep(Duration::from_millis(66));
         let st = state(&app);
         let mut session = st.session.lock().unwrap();
         if session.generation() != generation || session.state() != SessionState::Recording {
@@ -158,7 +160,7 @@ fn spawn_level_monitor(app: AppHandle, generation: u64) {
         session.set_level(level);
         session.set_mic_ready(ready);
         session.set_elapsed_ms(started.elapsed().as_millis() as u64);
-        emit(&app, &session.snapshot());
+        let _ = app.emit(SESSION_EVENT, session.snapshot());
     });
 }
 
@@ -274,20 +276,23 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
             term: d.term,
         })
         .collect();
-    let snippet_rules: Vec<crate::postprocess::SnippetRule> = st
-        .store
-        .list_snippets()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| s.enabled)
-        .map(|s| crate::postprocess::SnippetRule {
-            trigger: s.trigger,
-            expansion: s.expansion,
-        })
-        .collect();
+    let snippet_rules: Vec<crate::postprocess::SnippetRule> = if mode == crate::app_state::SessionMode::Dictation {
+        st.store
+            .list_snippets()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.enabled)
+            .map(|s| crate::postprocess::SnippetRule {
+                trigger: s.trigger,
+                expansion: s.expansion,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let dictionary_hint = build_dictionary_hint(&dict_rules);
 
-    let pcm = captured.to_asr_rate();
+    let pcm = captured.into_asr_rate();
     let mut use_whisper_translate = false;
     let transcribed = {
         let mut asr = st.asr.lock().unwrap();
@@ -323,7 +328,7 @@ pub fn stop(app: &AppHandle) -> Result<DictationResult, String> {
     };
     metrics.stop_to_transcript_ms = stop_requested.elapsed().as_millis() as u64;
     crate::hotkeys::refresh_hook(); // transcription may have starved the hook thread
-    metrics.real_time_factor = if metrics.audio_ms > 0 {
+    metrics.real_time_factor = if !pcm.is_empty() {
         metrics.transcribe_ms as f32 / (pcm.len() as f32 * 1000.0 / ASR_SAMPLE_RATE as f32)
     } else {
         0.0
@@ -566,13 +571,13 @@ fn audio_problem(c: &CapturedAudio) -> Option<String> {
     if c.duration_ms() < MIN_RECORDING_MS {
         return Some("Recording too short — speak before stopping, or hold push-to-talk longer.".into());
     }
-    let peak = c.pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let (peak, frame_dbfs) = crate::audio::peak_and_frame_dbfs(&c.pcm, c.sample_rate);
     if peak < SILENCE_PEAK {
         return Some(
             "The microphone delivered only silence. Check that it is not muted and that the right input is selected.".into(),
         );
     }
-    if crate::audio::peak_frame_dbfs(&c.pcm, c.sample_rate) < crate::audio::SPEECH_FLOOR_DBFS {
+    if frame_dbfs < crate::audio::SPEECH_FLOOR_DBFS {
         return Some("No speech detected — the recording was too quiet. Try speaking closer to the microphone.".into());
     }
     None
@@ -629,21 +634,28 @@ pub fn ensure_model_loaded(
 
 /// Load (and warm up) the selected model in the background so the first dictation doesn't pay for
 /// model load and GPU pipeline setup (~1-2 s on the dev machine). Safe to call repeatedly.
+/// Re-reads the latest selection after taking `asr` so rapid model/GPU switches never finish out
+/// of order, and skips the warmup pass when the right model is already loaded.
 pub fn preload_selected_model(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let st = state(&app);
+        let t = Instant::now();
+        let mut asr = st.asr.lock().unwrap();
+        // Lock order is always `asr` before `settings`.
         let (model_id, use_gpu) = {
             let s = st.settings.lock().unwrap();
             (s.selected_speech_model_id.clone(), s.prefer_gpu)
         };
-        if model_id.is_none() {
+        let Some(id) = model_id.as_deref() else {
             return;
-        }
-        let t = Instant::now();
-        let mut asr = st.asr.lock().unwrap();
-        match ensure_model_loaded(&st, asr.as_mut(), model_id.as_deref(), use_gpu) {
-            Ok(()) => {
+        };
+        let expected_path = models::resolve_path(&st.model_dir(), id);
+        let was_loaded = expected_path.is_some()
+            && asr.loaded_model() == expected_path.as_deref()
+            && asr.capabilities().gpu_active == (use_gpu && crate::asr::GPU_COMPILED && !crate::asr::gpu_devices().is_empty());
+        match ensure_model_loaded(&st, asr.as_mut(), Some(id), use_gpu) {
+            Ok(()) if !was_loaded => {
                 // One short pass compiles GPU pipelines / touches weights. Low-level tone, not
                 // silence, so whisper does not spend time in its temperature-fallback retries.
                 let warm: Vec<f32> = (0..ASR_SAMPLE_RATE as usize)
@@ -652,6 +664,7 @@ pub fn preload_selected_model(app: &AppHandle) {
                 let _ = asr.transcribe(&warm, Some("en"), &crate::asr::CancelToken::default());
                 eprintln!("[voxelle] model ready in {} ms (gpu: {})", t.elapsed().as_millis(), asr.capabilities().gpu_active);
             }
+            Ok(()) => {}
             Err(e) => eprintln!("[voxelle] model preload failed: {e}"),
         }
     });

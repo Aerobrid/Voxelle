@@ -141,6 +141,7 @@ pub fn run() {
             commands::verify_model,
             commands::asr_capabilities,
             commands::get_history,
+            commands::get_dashboard_summary,
             commands::delete_history_entry,
             commands::clear_history,
             commands::list_input_devices,

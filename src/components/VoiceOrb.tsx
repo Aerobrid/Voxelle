@@ -1,28 +1,29 @@
 // The Home screen's focal control: a round button whose waveform bars follow the real microphone
 // level while recording (no decorative fake motion), ringed by the brand gradient.
-import { useEffect, useRef, useState, type Ref } from "react";
-import type { SessionSnapshot } from "../ipc/types";
+import { useEffect, useState, type Ref } from "react";
+import type { SessionState } from "../ipc/types";
+import { useAppStore } from "../state/store";
 
 const BARS = 5;
 /** Resting silhouette: the logo's symmetric waveform. */
 const REST = [0.34, 0.62, 0.9, 0.62, 0.34];
 
 export function VoiceOrb({
-  snapshot,
+  state,
+  micReady,
   disabled,
   onClick,
   label,
   buttonRef,
 }: {
-  snapshot: SessionSnapshot;
+  state: SessionState;
+  micReady: boolean;
   disabled: boolean;
   onClick: () => void;
   label: string;
   buttonRef?: Ref<HTMLButtonElement>;
 }) {
-  const recording = snapshot.state === "recording";
-  const levelRef = useRef(0);
-  levelRef.current = recording && snapshot.micReady ? snapshot.level : 0;
+  const recording = state === "recording";
   const [bars, setBars] = useState(REST);
 
   useEffect(() => {
@@ -30,9 +31,11 @@ export function VoiceOrb({
       setBars(REST);
       return;
     }
-    // Each bar follows the live level with its own weight, so speech reads as a waveform.
+    // Read live level directly from the store so the parent Dashboard doesn't re-render on every
+    // audio level update.
     const id = window.setInterval(() => {
-      const l = levelRef.current;
+      const snap = useAppStore.getState().snapshot;
+      const l = snap.state === "recording" && snap.micReady ? snap.level : 0;
       // Variation scales with the level: silence holds still.
       const t = Date.now() / 140;
       setBars(REST.map((r, i) => Math.max(0.16, Math.min(1, r * (0.35 + l * 1.6) * (1 + l * 0.6 * Math.sin(t + i * 1.7))))));
@@ -41,11 +44,11 @@ export function VoiceOrb({
   }, [recording]);
 
   const mod =
-    snapshot.state === "recording"
-      ? snapshot.micReady
+    state === "recording"
+      ? micReady
         ? " orb--recording"
         : " orb--recording orb--warming"
-      : snapshot.state === "processing" || snapshot.state === "inserting"
+      : state === "processing" || state === "inserting"
         ? " orb--processing"
         : "";
 

@@ -138,6 +138,13 @@ export interface InputDevice {
   isDefault: boolean;
 }
 
+export interface DashboardSummary {
+  dictations: number;
+  words: number;
+  audioMs: number;
+  recent: HistoryEntry[];
+}
+
 export interface HistoryEntry {
   id: string;
   createdAt: string; // ISO8601

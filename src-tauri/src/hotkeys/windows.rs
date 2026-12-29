@@ -4,7 +4,7 @@
 //! quickly (Windows silently removes slow LL hooks), so it only runs the pure matcher and hands
 //! actions to the worker; it never takes a lock that dictation holds.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -43,9 +43,12 @@ struct Recording {
 
 /// While set, physical keys go to the recorder and nowhere else.
 static CAPTURE: Mutex<Option<Recording>> = Mutex::new(None);
+/// Lock-free fast path so normal typing never touches `CAPTURE` inside the LL hook.
+static CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Keys still held when recording ended: the recorder swallowed their key-down, so their key-up
 /// must be swallowed too, or the focused app (and the shortcut matcher) would see half a press.
 static DRAIN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static DRAIN_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn install(bindings: SharedBindings, send: Sender, session_active: Probe) -> Result<(), String> {
     CTX.set(HookCtx {
@@ -162,17 +165,38 @@ pub fn begin_capture(role: Role, sink: CaptureSink) -> Result<(), String> {
     // Make sure the hook is really there: a removed hook would leave the dialog seeing no keys.
     refresh();
     let capture = Capture::with_layouts(role, layout_hotkeys());
-    let previous = CAPTURE.lock().unwrap().replace(Recording { capture, sink, last_key: Instant::now() });
+    let previous = {
+        let mut guard = CAPTURE.lock().unwrap();
+        let prev = guard.replace(Recording { capture, sink, last_key: Instant::now() });
+        CAPTURE_ACTIVE.store(true, Ordering::Release);
+        prev
+    };
     if let Some(p) = previous {
-        DRAIN.lock().unwrap().extend_from_slice(p.capture.held());
+        let held = p.capture.held();
+        if !held.is_empty() {
+            let mut drain = DRAIN.lock().unwrap();
+            drain.extend_from_slice(held);
+            DRAIN_ACTIVE.store(true, Ordering::Release);
+        }
     }
     Ok(())
 }
 
 pub fn end_capture() -> bool {
-    match CAPTURE.lock().unwrap().take() {
+    let taken = {
+        let mut guard = CAPTURE.lock().unwrap();
+        let t = guard.take();
+        CAPTURE_ACTIVE.store(false, Ordering::Release);
+        t
+    };
+    match taken {
         Some(r) => {
-            DRAIN.lock().unwrap().extend_from_slice(r.capture.held());
+            let held = r.capture.held();
+            if !held.is_empty() {
+                let mut drain = DRAIN.lock().unwrap();
+                drain.extend_from_slice(held);
+                DRAIN_ACTIVE.store(true, Ordering::Release);
+            }
             true
         }
         None => false,
@@ -211,7 +235,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             let up = matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP);
             if !injected && (down || up) {
                 let code = info.vkCode as u16;
-                {
+                if CAPTURE_ACTIVE.load(Ordering::Acquire) {
                     let mut capture = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
                     // Key-ups of keys pressed before recording began pass through untouched.
                     if let Some(rec) = capture.as_mut().filter(|r| down || r.capture.held().contains(&code)) {
@@ -223,14 +247,18 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                         }
                         if finished {
                             *capture = None;
+                            CAPTURE_ACTIVE.store(false, Ordering::Release);
                         }
                         return 1; // recording: the key does nothing else
                     }
                 }
-                if up {
+                if up && DRAIN_ACTIVE.load(Ordering::Acquire) {
                     let mut drain = DRAIN.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(i) = drain.iter().position(|c| *c == code) {
                         drain.remove(i);
+                        if drain.is_empty() {
+                            DRAIN_ACTIVE.store(false, Ordering::Release);
+                        }
                         return 1;
                     }
                 }

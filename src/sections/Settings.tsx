@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { core, onAudioDevicesChanged } from "../ipc/bridge";
 import type { AutostartStatus, Settings as SettingsT } from "../ipc/types";
 import { autostartHint, gpuHint } from "../state/derive";
@@ -43,6 +43,7 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
 
 function SettingsForm({ initial }: { initial: SettingsT }) {
   const [s, setS] = useState(initial);
+  const lastSaved = useRef(initial);
   const [devices, reloadDevices] = useCore(() => core.listInputDevices(), []);
   const [autostartQ, reloadAutostart] = useCore(() => core.getAutostart(), []);
   const [hardware] = useCore(() => core.hardwareStatus(), []);
@@ -60,18 +61,19 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
       else unsub = fn;
     });
 
+    const onDeviceChange = () => reloadDevices();
     const onFocus = () => {
       reloadDevices();
       reloadAutostart(); // Task Manager may have changed it while we were in the background
     };
     const media = typeof navigator !== "undefined" ? navigator.mediaDevices : null;
-    media?.addEventListener?.("devicechange", onFocus);
+    media?.addEventListener?.("devicechange", onDeviceChange);
     window.addEventListener("focus", onFocus);
 
     return () => {
       disposed = true;
       unsub?.();
-      media?.removeEventListener?.("devicechange", onFocus);
+      media?.removeEventListener?.("devicechange", onDeviceChange);
       window.removeEventListener("focus", onFocus);
     };
   }, [reloadDevices, reloadAutostart]);
@@ -95,9 +97,22 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
   };
 
   /** Shortcut saves: the recorder dialog shows a refusal itself. */
-  const saveShortcut = (patch: Partial<SettingsT>) => core.updateSettings(patch).then(setS);
+  const saveShortcut = (patch: Partial<SettingsT>) =>
+    core.updateSettings(patch).then((next) => {
+      lastSaved.current = next;
+      setS(next);
+    });
   const save = (patch: Partial<SettingsT>) => {
-    core.updateSettings(patch).then(setS, (e) => toast(`Not saved: ${errorText(e)}`, "error"));
+    core.updateSettings(patch).then(
+      (next) => {
+        lastSaved.current = next;
+        setS(next);
+      },
+      (e) => toast(`Not saved: ${errorText(e)}`, "error"),
+    );
+  };
+  const saveIfChanged = <K extends keyof SettingsT>(key: K, value: SettingsT[K]) => {
+    if (lastSaved.current[key] !== value) save({ [key]: value } as Partial<SettingsT>);
   };
 
   const defaultDevice = devices.status === "ok" ? devices.data.find((d) => d.isDefault) : undefined;
@@ -204,7 +219,10 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
           <Select
             label="LLM provider"
             value={s.llmProviderKind}
-            onChange={(v) => save({ llmProviderKind: v as SettingsT["llmProviderKind"] })}
+            onChange={(v) => {
+              setLlmStatus(null);
+              save({ llmProviderKind: v as SettingsT["llmProviderKind"] });
+            }}
             options={[
               { value: "ollama", label: "Ollama" },
               { value: "openai-compat", label: "OpenAI-compatible (llama.cpp)" },
@@ -223,8 +241,11 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             <input
               className="input mono"
               value={s.llmEndpoint}
-              onChange={(e) => setS({ ...s, llmEndpoint: e.target.value })}
-              onBlur={() => save({ llmEndpoint: s.llmEndpoint })}
+              onChange={(e) => {
+                setLlmStatus(null);
+                setS({ ...s, llmEndpoint: e.target.value });
+              }}
+              onBlur={() => saveIfChanged("llmEndpoint", s.llmEndpoint)}
               placeholder="http://127.0.0.1:11434"
             />
             <button
@@ -232,7 +253,11 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
               className="btn btn--ghost btn--sm"
               onClick={() => {
                 core.updateSettings({ llmEndpoint: s.llmEndpoint, llmProviderKind: s.llmProviderKind })
-                  .then(() => core.llmHealth())
+                  .then((next) => {
+                    lastSaved.current = next;
+                    setS(next);
+                    return core.llmHealth();
+                  })
                   .then((h) => {
                     setLlmStatus({
                       isLocal: h.isLocal,
@@ -269,7 +294,7 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
               className="input mono"
               value={s.llmModel}
               onChange={(e) => setS({ ...s, llmModel: e.target.value })}
-              onBlur={() => save({ llmModel: s.llmModel })}
+              onBlur={() => saveIfChanged("llmModel", s.llmModel)}
               placeholder="llama3.2:3b"
             />
           )}
@@ -279,7 +304,7 @@ function SettingsForm({ initial }: { initial: SettingsT }) {
             className="input"
             value={s.cleanupPrompt}
             onChange={(e) => setS({ ...s, cleanupPrompt: e.target.value })}
-            onBlur={() => save({ cleanupPrompt: s.cleanupPrompt })}
+            onBlur={() => saveIfChanged("cleanupPrompt", s.cleanupPrompt)}
             placeholder="Keep technical terms verbatim"
           />
         </Row>

@@ -3,7 +3,7 @@
 //! matches the catalog; it is trusted only after its SHA-256 matches the pinned value.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -111,29 +111,44 @@ fn user_file_name(id: &str) -> Option<&str> {
 }
 
 /// Resolve a user model id to its file, re-checking that it is still a GGML file in the folder.
-pub fn user_model(dir: &Path, id: &str) -> Option<UserModel> {
+/// Also returns the parsed GGML header so callers never have to open the file twice.
+fn user_model_with_header(dir: &Path, id: &str) -> Option<(UserModel, GgmlHeaderInfo)> {
     let file_name = user_file_name(id)?;
     if CATALOG.iter().any(|e| e.file_name.eq_ignore_ascii_case(file_name)) {
         return None; // catalog files are always handled (and hash-checked) as catalog models
     }
     let path = dir.join(file_name);
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() < 1_000_000 || !has_ggml_magic(&path).unwrap_or(false) {
+    if !meta.is_file() || meta.len() < 1_000_000 {
         return None;
     }
-    Some(UserModel { id: id.to_string(), file_name: file_name.to_string(), path, size_bytes: meta.len() })
+    let header = read_ggml_header(&path, meta.len())?;
+    Some((
+        UserModel { id: id.to_string(), file_name: file_name.to_string(), path, size_bytes: meta.len() },
+        header,
+    ))
+}
+
+/// Resolve a user model id to its file, re-checking that it is still a GGML file in the folder.
+pub fn user_model(dir: &Path, id: &str) -> Option<UserModel> {
+    user_model_with_header(dir, id).map(|(m, _)| m)
+}
+
+/// Whisper.cpp model files in the folder that are not catalog files, sorted by name.
+fn user_models_with_headers(dir: &Path) -> Vec<(UserModel, GgmlHeaderInfo)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(UserModel, GgmlHeaderInfo)> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(|n| format!("{USER_MODEL_PREFIX}{n}")))
+        .filter_map(|id| user_model_with_header(dir, &id))
+        .collect();
+    found.sort_by(|a, b| a.0.file_name.cmp(&b.0.file_name));
+    found
 }
 
 /// Whisper.cpp model files in the folder that are not catalog files, sorted by name.
 pub fn user_models(dir: &Path) -> Vec<UserModel> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut found: Vec<UserModel> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(|n| format!("{USER_MODEL_PREFIX}{n}")))
-        .filter_map(|id| user_model(dir, &id))
-        .collect();
-    found.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-    found
+    user_models_with_headers(dir).into_iter().map(|(m, _)| m).collect()
 }
 
 /// The file a model id refers to, whether a catalog model or one the user added.
@@ -228,9 +243,8 @@ pub fn describe(
                 user_added: false,
             }
         })
-        .chain(user_models(dir).into_iter().map(|u| {
+        .chain(user_models_with_headers(dir).into_iter().map(|(u, header)| {
             let f = facts(&u.id);
-            let header = inspect_ggml_header(&u.path, u.size_bytes);
             let lang = if header.multilingual { "multilingual" } else { "en" };
             ModelInfo {
                 name: u.file_name.trim_end_matches(".bin").to_string(),
@@ -262,36 +276,29 @@ pub struct GgmlHeaderInfo {
     pub memory_mb: u32,
 }
 
-/// Extract details directly from a whisper.cpp GGML model file header (first 48 bytes).
-pub fn inspect_ggml_header(path: &Path, file_size: u64) -> GgmlHeaderInfo {
+/// Read and validate the GGML magic + header in a single open; returns None if not GGML.
+fn read_ggml_header(path: &Path, file_size: u64) -> Option<GgmlHeaderInfo> {
     let is_en_in_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.to_ascii_lowercase().contains(".en"))
         .unwrap_or(false);
-
     let est_memory = ((file_size as f64 / (1024.0 * 1024.0)) * 1.5).round().max(50.0) as u32;
-
-    let Ok(mut f) = File::open(path) else {
-        return GgmlHeaderInfo {
-            multilingual: !is_en_in_name,
-            quantization: None,
-            memory_mb: est_memory,
-        };
-    };
-
+    let mut f = File::open(path).ok()?;
     let mut buf = [0u8; 48];
-    if f.read_exact(&mut buf).is_err() || u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) != 0x6767_6d6c {
-        return GgmlHeaderInfo {
+    let n = f.read(&mut buf).ok()?;
+    if n < 4 || u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) != 0x6767_6d6c {
+        return None;
+    }
+    if n < 48 {
+        return Some(GgmlHeaderInfo {
             multilingual: !is_en_in_name,
             quantization: None,
             memory_mb: est_memory,
-        };
+        });
     }
-
     let n_vocab = i32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let ftype = i32::from_le_bytes([buf[44], buf[45], buf[46], buf[47]]);
-
     let quant = match ftype {
         0 => Some("F32".into()),
         1 => Some("F16".into()),
@@ -307,7 +314,6 @@ pub fn inspect_ggml_header(path: &Path, file_size: u64) -> GgmlHeaderInfo {
         14 => Some("Q6_K".into()),
         _ => None,
     };
-
     let multilingual = if n_vocab == 51864 {
         false
     } else if n_vocab >= 51865 {
@@ -315,20 +321,33 @@ pub fn inspect_ggml_header(path: &Path, file_size: u64) -> GgmlHeaderInfo {
     } else {
         !is_en_in_name
     };
+    Some(GgmlHeaderInfo { multilingual, quantization: quant, memory_mb: est_memory })
+}
 
+/// Extract details directly from a whisper.cpp GGML model file header (first 48 bytes).
+pub fn inspect_ggml_header(path: &Path, file_size: u64) -> GgmlHeaderInfo {
+    if let Some(info) = read_ggml_header(path, file_size) {
+        return info;
+    }
+    let is_en_in_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase().contains(".en"))
+        .unwrap_or(false);
+    let est_memory = ((file_size as f64 / (1024.0 * 1024.0)) * 1.5).round().max(50.0) as u32;
     GgmlHeaderInfo {
-        multilingual,
-        quantization: quant,
+        multilingual: !is_en_in_name,
+        quantization: None,
         memory_mb: est_memory,
     }
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut reader = BufReader::with_capacity(1 << 20, File::open(path)?);
+    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
+    let mut buf = vec![0u8; 256 * 1024];
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }

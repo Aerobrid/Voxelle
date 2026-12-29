@@ -20,6 +20,56 @@ const LLM_TOTAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Output caps (security.md §2): tokens requested from the server, and bytes we accept.
 const LLM_MAX_TOKENS: u32 = 4096;
 const LLM_MAX_OUTPUT_BYTES: usize = 64 * 1024;
+const LLM_MAX_HEALTH_BYTES: usize = 2 * 1024 * 1024;
+const LLM_MAX_ERROR_BYTES: usize = 16 * 1024;
+
+struct SharedHttp {
+    rt: tokio::runtime::Runtime,
+    client: reqwest::Client,
+}
+
+/// Lazily initialized shared runtime + HTTP client so LLM calls reuse connections and never spin
+/// up a new Tokio runtime and TLS stack per request. Not created until an LLM feature is used.
+fn shared_http() -> Result<&'static SharedHttp, String> {
+    use std::sync::OnceLock;
+    static HTTP: OnceLock<Result<SharedHttp, String>> = OnceLock::new();
+    match HTTP.get_or_init(|| {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("voxelle-llm-http")
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        // No redirects: guard_url vetted only the configured URL, and a redirect would re-send
+        // the transcript to wherever the local server points it.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(LLM_CONNECT_TIMEOUT)
+            .read_timeout(LLM_READ_TIMEOUT)
+            .build()
+            .map_err(|e| describe_reqwest_error(&e))?;
+        Ok(SharedHttp { rt, client })
+    }) {
+        Ok(h) => Ok(h),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+async fn read_body_capped(resp: &mut reqwest::Response, max_bytes: usize, label: &str) -> Result<Vec<u8>, LlmError> {
+    let mut raw = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| LlmError::Request(describe_reqwest_error(&e)))?
+    {
+        if raw.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(LlmError::InvalidResponse(label.into()));
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    Ok(raw)
+}
 
 #[derive(Debug, Error)]
 pub enum LlmError {
@@ -147,14 +197,14 @@ impl HttpLlmProvider {
     }
 
     pub fn health_check(&self) -> LlmHealth {
-        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(r) => r,
+        let http = match shared_http() {
+            Ok(h) => h,
             Err(e) => {
                 return LlmHealth {
                     reachable: false,
                     is_local: self.is_local,
                     models: vec![],
-                    error: Some(e.to_string()),
+                    error: Some(e),
                 }
             }
         };
@@ -163,19 +213,23 @@ impl HttpLlmProvider {
             ProviderKind::OpenAiCompat => format!("{}/v1/models", self.base_url),
         };
         let kind = self.config.kind;
-        let res = rt.block_on(async {
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(LLM_CONNECT_TIMEOUT)
+        let client = http.client.clone();
+        let res = http.rt.block_on(async {
+            let mut resp = client
+                .get(&url)
                 .timeout(Duration::from_secs(10))
-                .build()?;
-            let resp = client.get(&url).send().await?;
+                .send()
+                .await
+                .map_err(|e| describe_reqwest_error(&e))?;
             let status = resp.status();
             if !status.is_success() {
-                return Ok::<_, reqwest::Error>((false, vec![], Some(format!("HTTP {status}"))));
+                return Ok::<_, String>((false, vec![], Some(format!("HTTP {status}"))));
             }
-            let val: serde_json::Value = resp.json().await?;
+            let raw = read_body_capped(&mut resp, LLM_MAX_HEALTH_BYTES, "model list response too large")
+                .await
+                .map_err(|e| e.to_string())?;
+            let val: serde_json::Value =
+                serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
             let models = match kind {
                 ProviderKind::Ollama => val["models"]
                     .as_array()
@@ -199,11 +253,11 @@ impl HttpLlmProvider {
                 models,
                 error,
             },
-            Err(e) => LlmHealth {
+            Err(error) => LlmHealth {
                 reachable: false,
                 is_local: self.is_local,
                 models: vec![],
-                error: Some(describe_reqwest_error(&e)),
+                error: Some(error),
             },
         }
     }
@@ -254,22 +308,10 @@ impl LlmProvider for HttpLlmProvider {
             ),
         };
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| LlmError::Request(e.to_string()))?;
-
+        let http = shared_http().map_err(LlmError::Request)?;
+        let client = http.client.clone();
         let kind = self.config.kind;
-        rt.block_on(async {
-            // No redirects: guard_url vetted only this URL, and a redirect would re-send the
-            // transcript to wherever the local server points it.
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(LLM_CONNECT_TIMEOUT)
-                .read_timeout(LLM_READ_TIMEOUT)
-                .build()
-                .map_err(|e| LlmError::Request(describe_reqwest_error(&e)))?;
+        http.rt.block_on(async {
             let req_task = tokio::spawn(async move {
                 let mut resp = client
                     .post(&url)
@@ -279,10 +321,15 @@ impl LlmProvider for HttpLlmProvider {
                     .map_err(|e| LlmError::Request(describe_reqwest_error(&e)))?;
                 let status = resp.status();
                 if !status.is_success() {
-                    let text = resp
-                        .text()
-                        .await
-                        .unwrap_or_else(|e| describe_reqwest_error(&e));
+                    let mut raw_err = Vec::new();
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        let remaining = LLM_MAX_ERROR_BYTES.saturating_sub(raw_err.len());
+                        if remaining == 0 {
+                            break;
+                        }
+                        raw_err.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    }
+                    let text = String::from_utf8_lossy(&raw_err);
                     let msg = serde_json::from_str::<serde_json::Value>(&text)
                         .ok()
                         .and_then(|val| {
@@ -295,7 +342,7 @@ impl LlmProvider for HttpLlmProvider {
                             if text.trim().is_empty() {
                                 "request failed".into()
                             } else {
-                                text
+                                text.into_owned()
                             }
                         });
                     return Err(LlmError::Request(format!("HTTP {status}: {msg}")));
@@ -335,17 +382,7 @@ impl LlmProvider for HttpLlmProvider {
                         }
                     }
                     ProviderKind::OpenAiCompat => {
-                        let mut raw = Vec::new();
-                        while let Some(chunk) = resp
-                            .chunk()
-                            .await
-                            .map_err(|e| LlmError::Request(describe_reqwest_error(&e)))?
-                        {
-                            raw.extend_from_slice(&chunk);
-                            if raw.len() > LLM_MAX_OUTPUT_BYTES * 4 {
-                                return Err(LlmError::InvalidResponse("response too large".into()));
-                            }
-                        }
+                        let raw = read_body_capped(&mut resp, LLM_MAX_OUTPUT_BYTES * 4, "response too large").await?;
                         let val: serde_json::Value = serde_json::from_slice(&raw)
                             .map_err(|e| LlmError::InvalidResponse(e.to_string()))?;
                         if val["choices"][0]["finish_reason"].as_str() == Some("length") {
@@ -371,7 +408,7 @@ impl LlmProvider for HttpLlmProvider {
                     req_task.abort();
                     return Err(LlmError::Request("the local model took too long to answer".into()));
                 }
-                tokio::time::sleep(Duration::from_millis(35)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
             let out = req_task
                 .await
@@ -404,31 +441,37 @@ fn describe_reqwest_error(e: &reqwest::Error) -> String {
 }
 
 /// Parse complete NDJSON lines from an Ollama stream into `acc`. `done` becomes the stream's
-/// `done_reason` (or "") once the final `"done": true` line arrives.
+/// `done_reason` (or "") once the final `"done": true` line arrives. Drains once to stay O(N).
 fn drain_ndjson_lines(buf: &mut Vec<u8>, acc: &mut String, done: &mut Option<String>) -> Result<(), LlmError> {
-    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-        let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
-        let line = String::from_utf8_lossy(&line_bytes);
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let val: serde_json::Value = serde_json::from_str(trimmed)
-            .map_err(|e| LlmError::InvalidResponse(format!("malformed stream chunk: {e}")))?;
-        if let Some(err) = val["error"].as_str() {
-            return Err(LlmError::Request(err.to_string()));
-        }
-        if let Some(piece) = val["message"]["content"].as_str() {
-            acc.push_str(piece);
-            if acc.len() > LLM_MAX_OUTPUT_BYTES {
-                return Err(LlmError::InvalidResponse("model output exceeded 64 KB".into()));
+    let mut consumed = 0usize;
+    let res = (|| {
+        while let Some(rel) = buf[consumed..].iter().position(|&b| b == b'\n') {
+            let line = buf[consumed..consumed + rel].trim_ascii();
+            consumed += rel + 1;
+            if line.is_empty() {
+                continue;
+            }
+            let val: serde_json::Value = serde_json::from_slice(line)
+                .map_err(|e| LlmError::InvalidResponse(format!("malformed stream chunk: {e}")))?;
+            if let Some(err) = val["error"].as_str() {
+                return Err(LlmError::Request(err.to_string()));
+            }
+            if let Some(piece) = val["message"]["content"].as_str() {
+                acc.push_str(piece);
+                if acc.len() > LLM_MAX_OUTPUT_BYTES {
+                    return Err(LlmError::InvalidResponse("model output exceeded 64 KB".into()));
+                }
+            }
+            if val["done"].as_bool() == Some(true) {
+                *done = Some(val["done_reason"].as_str().unwrap_or("").to_string());
             }
         }
-        if val["done"].as_bool() == Some(true) {
-            *done = Some(val["done_reason"].as_str().unwrap_or("").to_string());
-        }
+        Ok(())
+    })();
+    if consumed > 0 {
+        buf.drain(..consumed);
     }
-    Ok(())
+    res
 }
 
 /// Remove `<think>…</think>` reasoning blocks in one pass. An unclosed `<think>` drops the rest,

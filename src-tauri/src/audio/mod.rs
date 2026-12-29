@@ -72,6 +72,15 @@ impl CapturedAudio {
     pub fn to_asr_rate(&self) -> Vec<f32> {
         resample(&self.pcm, self.sample_rate, ASR_SAMPLE_RATE)
     }
+
+    /// Consume and convert to mono 16 kHz, avoiding a copy when already at 16 kHz.
+    pub fn into_asr_rate(self) -> Vec<f32> {
+        if self.sample_rate == ASR_SAMPLE_RATE {
+            self.pcm
+        } else {
+            resample(&self.pcm, self.sample_rate, ASR_SAMPLE_RATE)
+        }
+    }
 }
 
 /// Average interleaved frames down to mono.
@@ -102,29 +111,102 @@ pub fn level_from_samples(samples: &[f32]) -> f32 {
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
+/// Absolute peak amplitude and loudest 30 ms frame (in dBFS) in a single pass.
+/// Speech sits roughly -35..-10 dBFS; a quiet room's noise floor is usually below -50.
+pub fn peak_and_frame_dbfs(pcm: &[f32], sample_rate: u32) -> (f32, f32) {
+    let frame = ((sample_rate as usize * 30) / 1000).max(1);
+    let mut peak = 0.0f32;
+    let mut best_rms_sq = 0.0f32;
+    for chunk in pcm.chunks(frame) {
+        let mut sum_sq = 0.0f32;
+        for &s in chunk {
+            let a = s.abs();
+            if a > peak {
+                peak = a;
+            }
+            sum_sq += s * s;
+        }
+        let mean_sq = sum_sq / chunk.len() as f32;
+        if mean_sq > best_rms_sq {
+            best_rms_sq = mean_sq;
+        }
+    }
+    let best = best_rms_sq.sqrt();
+    let dbfs = if best <= 1e-9 { -120.0 } else { 20.0 * best.log10() };
+    (peak, dbfs)
+}
+
 /// Loudest 30 ms frame, in dBFS. Speech sits roughly -35..-10 dBFS; a quiet room's noise floor
 /// is usually below -50.
 pub fn peak_frame_dbfs(pcm: &[f32], sample_rate: u32) -> f32 {
-    let frame = ((sample_rate as usize * 30) / 1000).max(1);
-    let best = pcm
-        .chunks(frame)
-        .map(|c| c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32)
-        .fold(0.0f32, f32::max)
-        .sqrt();
-    if best <= 1e-9 {
-        -120.0
-    } else {
-        20.0 * best.log10()
-    }
+    peak_and_frame_dbfs(pcm, sample_rate).1
 }
 
 /// Below this the clip almost certainly holds no voice; skipping ASR avoids hallucinated text.
 pub const SPEECH_FLOOR_DBFS: f32 = -45.0;
 
+struct PolyphaseTable {
+    up: usize,
+    down: usize,
+    taps: usize,
+    raw_phases: Vec<f32>,
+    norm_phases: Vec<f32>,
+}
+
+const POLYPHASE_CACHE_CAP: usize = 4;
+
+fn get_polyphase_table(from_rate: u32, to_rate: u32, half_width: i64, cutoff: f64) -> Option<std::sync::Arc<PolyphaseTable>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    let g = gcd(from_rate, to_rate);
+    let up = (to_rate / g) as usize;
+    let down = (from_rate / g) as usize;
+    if up > 512 {
+        return None;
+    }
+    static CACHE: OnceLock<Mutex<Vec<((u32, u32), Arc<PolyphaseTable>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let key = (from_rate, to_rate);
+    if let Ok(guard) = cache.lock() {
+        if let Some((_, tbl)) = guard.iter().find(|(k, _)| *k == key) {
+            return Some(Arc::clone(tbl));
+        }
+    }
+
+    let taps = (2 * half_width) as usize;
+    let mut raw_phases = Vec::with_capacity(up * taps);
+    let mut norm_phases = Vec::with_capacity(up * taps);
+    for phase in 0..up {
+        let num = (phase as u64) * (down as u64);
+        let frac = (num % up as u64) as f64 / up as f64;
+        let mut wsum = 0.0f64;
+        let start = raw_phases.len();
+        for m in (-half_width + 1)..=half_width {
+            let x = frac - m as f64;
+            let w = sinc(cutoff * x) * blackman(x / half_width as f64);
+            raw_phases.push(w as f32);
+            wsum += w;
+        }
+        let inv = if wsum.abs() > 1e-12 { 1.0 / wsum } else { 0.0 };
+        for &w in &raw_phases[start..] {
+            norm_phases.push((w as f64 * inv) as f32);
+        }
+    }
+    let table = Arc::new(PolyphaseTable { up, down, taps, raw_phases, norm_phases });
+    if let Ok(mut guard) = cache.lock() {
+        if !guard.iter().any(|(k, _)| *k == key) {
+            if guard.len() >= POLYPHASE_CACHE_CAP {
+                guard.remove(0);
+            }
+            guard.push((key, Arc::clone(&table)));
+        }
+    }
+    Some(table)
+}
+
 /// Band-limited (Blackman-windowed sinc) resampler. Offline, whole-buffer: dictation clips are
 /// short, so clarity beats streaming complexity. Weights are normalized per output sample so DC
-/// gain stays 1 at the clip edges. Common audio rates precompute a small polyphase table to avoid
-/// millions of trig calls on long recordings.
+/// gain stays 1 at the clip edges. Common audio rates cache a small polyphase table to avoid
+/// recomputing trig calls on every dictation.
 pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if from_rate == to_rate || input.is_empty() || from_rate == 0 || to_rate == 0 {
         return input.to_vec();
@@ -136,48 +218,24 @@ pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     let out_len = ((input.len() as f64) * ratio).round() as usize;
     let last = input.len() as i64 - 1;
 
-    let g = gcd(from_rate, to_rate);
-    let up = (to_rate / g) as usize;
-    let down = (from_rate / g) as usize;
-    let taps = (2 * half_width) as usize;
-
-    if up <= 512 {
-        let mut raw_phases = Vec::with_capacity(up * taps);
-        let mut norm_phases = Vec::with_capacity(up * taps);
-        for phase in 0..up {
-            let num = (phase as u64) * (down as u64);
-            let frac = (num % up as u64) as f64 / up as f64;
-            let mut wsum = 0.0f64;
-            let start = raw_phases.len();
-            for m in (-half_width + 1)..=half_width {
-                let x = frac - m as f64;
-                let w = sinc(cutoff * x) * blackman(x / half_width as f64);
-                raw_phases.push(w as f32);
-                wsum += w;
-            }
-            let inv = if wsum.abs() > 1e-12 { 1.0 / wsum } else { 0.0 };
-            for &w in &raw_phases[start..] {
-                norm_phases.push((w as f64 * inv) as f32);
-            }
-        }
-
+    if let Some(tbl) = get_polyphase_table(from_rate, to_rate, half_width, cutoff) {
         let mut out = Vec::with_capacity(out_len);
         for n in 0..out_len {
-            let phase = n % up;
-            let center = (((n as u64) * (down as u64)) / up as u64) as i64;
+            let phase = n % tbl.up;
+            let center = (((n as u64) * (tbl.down as u64)) / tbl.up as u64) as i64;
             let first_k = center - half_width + 1;
             let last_k = center + half_width;
-            let base = phase * taps;
+            let base = phase * tbl.taps;
             if first_k >= 0 && last_k <= last {
-                let slice = &input[first_k as usize..first_k as usize + taps];
-                let weights = &norm_phases[base..base + taps];
+                let slice = &input[first_k as usize..first_k as usize + tbl.taps];
+                let weights = &tbl.norm_phases[base..base + tbl.taps];
                 let mut acc = 0.0f32;
                 for (&s, &w) in slice.iter().zip(weights.iter()) {
                     acc += s * w;
                 }
                 out.push(acc);
             } else {
-                let raw = &raw_phases[base..base + taps];
+                let raw = &tbl.raw_phases[base..base + tbl.taps];
                 let mut acc = 0.0f64;
                 let mut wsum = 0.0f64;
                 for (i, &w) in raw.iter().enumerate() {
@@ -322,13 +380,19 @@ mod tests {
     }
 
     #[test]
-    fn peak_frame_level_separates_noise_floor_from_speech() {
+    fn peak_and_frame_level_separates_noise_floor_from_speech() {
         let noise: Vec<f32> = (0..16_000).map(|i| if i % 2 == 0 { 0.001 } else { -0.001 }).collect();
-        assert!(peak_frame_dbfs(&noise, 16_000) < SPEECH_FLOOR_DBFS);
+        let (peak, dbfs) = peak_and_frame_dbfs(&noise, 16_000);
+        assert!((peak - 0.001).abs() < 1e-6);
+        assert!(dbfs < SPEECH_FLOOR_DBFS);
+        assert_eq!(dbfs, peak_frame_dbfs(&noise, 16_000));
         let mut speechy = noise.clone();
         speechy.extend(sine(300.0, 16_000, 0.2, 0.1));
-        assert!(peak_frame_dbfs(&speechy, 16_000) > SPEECH_FLOOR_DBFS);
-        assert_eq!(peak_frame_dbfs(&[0.0; 100], 16_000), -120.0);
+        let (sp_peak, sp_dbfs) = peak_and_frame_dbfs(&speechy, 16_000);
+        assert!((sp_peak - 0.1).abs() < 1e-3);
+        assert!(sp_dbfs > SPEECH_FLOOR_DBFS);
+        assert_eq!(peak_and_frame_dbfs(&[0.0; 100], 16_000), (0.0, -120.0));
+        assert_eq!(CapturedAudio { pcm: vec![0.1, 0.2], sample_rate: ASR_SAMPLE_RATE }.into_asr_rate(), vec![0.1, 0.2]);
     }
 
     #[test]

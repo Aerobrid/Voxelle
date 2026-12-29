@@ -11,7 +11,7 @@ import { IconCopy, IconTrash } from "../components/Icons";
 
 function AssistantView({ initialSettings }: { initialSettings: Settings }) {
   const [s, setS] = useState(initialSettings);
-  const snapshot = useAppStore((st) => st.snapshot);
+  const st = useAppStore((s) => s.snapshot.state);
 
   const [prompt, setPrompt] = useState("");
   const [reply, setReply] = useState<AssistantReply | null>(null);
@@ -67,7 +67,6 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
     core.copyText(text).then(() => toast(done, "ok"), (e) => toast(errorText(e), "error"));
   const saveShortcut = (patch: Partial<Settings>) => core.updateSettings(patch).then(setS);
 
-  const st = snapshot.state;
   const toggleVoicePrompt = () => {
     if (canStop(st)) {
       core.stopDictation().catch((e) => {
@@ -319,7 +318,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
             <input
               className="input"
               style={{ flex: "1 1 220px" }}
-              placeholder="C:\\Users\\you\\Documents\\Notes or file path"
+              placeholder="C:\Users\you\Documents\Notes or file path"
               value={newFolder}
               onChange={(e) => setNewFolder(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && addFolder()}
@@ -412,8 +411,10 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
                 onChange={(e) => setPortInput(e.target.value)}
                 onBlur={() => {
                   const p = Number(portInput);
-                  if (Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== s.mcpHttpPort) {
-                    save({ mcpHttpPort: p });
+                  if (Number.isInteger(p) && p >= 1024 && p <= 65535) {
+                    if (p !== s.mcpHttpPort) save({ mcpHttpPort: p });
+                  } else {
+                    setPortInput(String(s.mcpHttpPort || 3847));
                   }
                 }}
                 aria-label="MCP HTTP port"
@@ -499,7 +500,7 @@ function AssistantView({ initialSettings }: { initialSettings: Settings }) {
             )}
             {audit.status === "ok" && audit.data.length > 0 && (
               <div className="list" style={{ maxHeight: 220, overflowY: "auto" }}>
-                {audit.data.slice(0, 8).map((row: AuditRecord, i) => (
+                {audit.data.map((row: AuditRecord, i) => (
                   <div key={`${row.createdAt}-${row.argsSha256}-${i}`} className="row">
                     <div className="row__top">
                       <span className="row__main">

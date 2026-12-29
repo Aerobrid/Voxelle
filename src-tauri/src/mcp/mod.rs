@@ -395,7 +395,7 @@ fn mcp_tool_schemas() -> Value {
                     "word": { "type": "string" },
                     "pos": { "type": "string" },
                     "definition": { "type": "string" },
-                    "register": { "type": "string", "enum": ["everyday", "formal", "technical"] },
+                    "register": { "type": "string", "enum": ["everyday", "academic", "literary", "technical", "historical", "advanced"] },
                     "example": { "type": "string" },
                     "originalPhrase": { "type": "string" },
                     "reason": { "type": "string" },

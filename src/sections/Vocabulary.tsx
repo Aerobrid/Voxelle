@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { core } from "../ipc/bridge";
 import type { Settings, VocabWord } from "../ipc/types";
 import { errorText, useCore } from "../state/useCore";
@@ -232,38 +232,15 @@ export function Vocabulary() {
 
       {tab !== "report" && (
         <Gate q={wordsQ}>
-          {(words) => {
-            const filtered = words
-              .filter((w) =>
-                tab === "discover"
-                  ? w.status === "suggested"
-                  : matchesSavedTab(w.status),
-              )
-              .filter((w) => {
-                const q = query.trim().toLowerCase();
-                return !q || w.word.toLowerCase().includes(q) || w.definition.toLowerCase().includes(q);
-              });
-            return (
-              <>
-                <input
-                  className="input search"
-                  aria-label="Filter words"
-                  placeholder="Filter words"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-                {filtered.length === 0 ? (
-                  <div className="empty">
-                    {query.trim() ? "No words match your filter." : tab === "discover"
-                      ? "Discover words to find a fresh batch from your recent dictations. Save any suggestions you want to keep."
-                      : "No saved words yet."}
-                  </div>
-                ) : (
-                  filtered.map((w) => <WordCard key={w.word} w={w} onStatus={setStatus} />)
-                )}
-              </>
-            );
-          }}
+          {(words) => (
+            <WordList
+              words={words}
+              tab={tab}
+              query={query}
+              onQuery={setQuery}
+              onStatus={setStatus}
+            />
+          )}
         </Gate>
       )}
 
@@ -330,6 +307,50 @@ function SpeechReport() {
         </>
       )}
     </Gate>
+  );
+}
+
+function WordList({
+  words,
+  tab,
+  query,
+  onQuery,
+  onStatus,
+}: {
+  words: VocabWord[];
+  tab: Tab;
+  query: string;
+  onQuery: (q: string) => void;
+  onStatus: (word: string, status: VocabWord["status"]) => void;
+}) {
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return words.filter((w) => {
+      const inTab = tab === "discover" ? w.status === "suggested" : matchesSavedTab(w.status);
+      if (!inTab) return false;
+      return !q || w.word.toLowerCase().includes(q) || w.definition.toLowerCase().includes(q);
+    });
+  }, [words, tab, query]);
+
+  return (
+    <>
+      <input
+        className="input search"
+        aria-label="Filter words"
+        placeholder="Filter words"
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+      />
+      {filtered.length === 0 ? (
+        <div className="empty">
+          {query.trim() ? "No words match your filter." : tab === "discover"
+            ? "Discover words to find a fresh batch from your recent dictations. Save any suggestions you want to keep."
+            : "No saved words yet."}
+        </div>
+      ) : (
+        filtered.map((w) => <WordCard key={w.word} w={w} onStatus={onStatus} />)
+      )}
+    </>
   );
 }
 

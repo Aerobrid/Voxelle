@@ -5,9 +5,12 @@ import { isTauri } from "../ipc/bridge";
 import { BrandMark } from "./BrandMark";
 import { GlyphClose, GlyphMaximize, GlyphMinimize, GlyphRestore } from "./Icons";
 
-async function win() {
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  return getCurrentWindow();
+let windowPromise: Promise<ReturnType<typeof import("@tauri-apps/api/window")["getCurrentWindow"]>> | null = null;
+function win() {
+  if (!windowPromise) {
+    windowPromise = import("@tauri-apps/api/window").then((m) => m.getCurrentWindow());
+  }
+  return windowPromise;
 }
 
 export function TitleBar() {

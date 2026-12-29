@@ -964,15 +964,15 @@ fn run_worker(app: AppHandle, rx: mpsc::Receiver<Queued>) {
             Action::Translate => dictation::toggle_mode(&app, crate::app_state::SessionMode::Translate),
             Action::Assistant => dictation::toggle_mode(&app, crate::app_state::SessionMode::Assistant),
             Action::PttPressed => {
-                let r = if state == SessionState::Idle || state.is_terminal() {
-                    dictation::start(&app)
+                if state == SessionState::Idle || state.is_terminal() {
+                    let r = dictation::start(&app);
+                    if r.is_ok() {
+                        ptt_started = Some(q.at);
+                    }
+                    r
                 } else {
                     Ok(())
-                };
-                if r.is_ok() && state != SessionState::Recording {
-                    ptt_started = Some(q.at);
                 }
-                r
             }
             Action::PttReleased => match ptt_started.take() {
                 Some(t0) if state == SessionState::Recording => {

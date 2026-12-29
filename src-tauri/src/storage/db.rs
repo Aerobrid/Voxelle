@@ -2,12 +2,59 @@
 //! (`PRAGMA user_version`), parameterized queries only. Model weights never go in here.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{HistoryEntry, Settings};
 use crate::models::ModelRuntimeFacts;
+
+static ROW_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_row_id(prefix: &str) -> String {
+    format!(
+        "{prefix}-{}-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        ROW_ID_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn escape_like_pattern(query: &str) -> String {
+    let lowered = query.trim().to_lowercase();
+    let mut out = String::with_capacity(lowered.len() + 2);
+    out.push('%');
+    for ch in lowered.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
+}
+
+fn map_vocab_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<VocabWord> {
+    Ok(VocabWord {
+        word: r.get(0)?,
+        lemma: r.get(1)?,
+        pos: r.get(2)?,
+        definition: r.get(3)?,
+        register: r.get(4)?,
+        example: r.get(5)?,
+        original_phrase: r.get(6)?,
+        reason: r.get(7)?,
+        differences: r.get(8)?,
+        status: r.get(9)?,
+        practice_count: r.get::<_, i64>(10)? as u32,
+        updated_at: r.get(11)?,
+        ai_example: r.get(12)?,
+    })
+}
+
+fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
+}
 
 /// Each entry upgrades the schema by one version. Never edit a shipped migration; append.
 const MIGRATIONS: &[&str] = &[
@@ -205,15 +252,88 @@ impl Store {
     /// Set (or clear with None) the edited version. The raw transcript is untouched (and a trigger
     /// makes changing it impossible).
     pub fn set_edit(&self, id: &str, edited: Option<&str>) -> R<Option<HistoryEntry>> {
-        let n = self
-            .conn
-            .lock()
-            .unwrap()
-            .execute("UPDATE history SET edited_text = ?2 WHERE id = ?1", params![id, edited])?;
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("UPDATE history SET edited_text = ?2 WHERE id = ?1", params![id, edited])?;
         if n == 0 {
             return Ok(None);
         }
-        self.get_history_entry(id)
+        Ok(conn
+            .query_row(
+                "SELECT id, created_at, raw_transcript, edited_text, duration_ms, language
+                 FROM history WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(HistoryEntry {
+                        id: r.get(0)?,
+                        created_at: r.get(1)?,
+                        raw_transcript: r.get(2)?,
+                        edited_text: r.get(3)?,
+                        duration_ms: r.get::<_, i64>(4)? as u64,
+                        language: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Lightweight summary for the Home dashboard: avoids sending the entire history table over
+    /// IPC just to count today's stats and show the latest few entries.
+    pub fn dashboard_summary(&self, since_iso: &str, recent_limit: usize) -> R<DashboardSummary> {
+        let since_dt = chrono::DateTime::parse_from_rfc3339(since_iso)
+            .map_err(|e| StoreError(format!("invalid since timestamp: {e}")))?;
+        // Pad the SQL range by 1 day on the low side so mixed UTC-offset RFC-3339 timestamps are
+        // still checked exactly in Rust without scanning the full table.
+        let sql_floor = (since_dt - chrono::Duration::days(1))
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, raw_transcript, edited_text, duration_ms, language
+             FROM history ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let recent: Vec<HistoryEntry> = stmt
+            .query_map(params![recent_limit as i64], |r| {
+                Ok(HistoryEntry {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    raw_transcript: r.get(2)?,
+                    edited_text: r.get(3)?,
+                    duration_ms: r.get::<_, i64>(4)? as u64,
+                    language: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+
+        let mut today_stmt = conn.prepare(
+            "SELECT created_at, raw_transcript, edited_text, duration_ms
+             FROM history WHERE created_at >= ?1 ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let mut rows = today_stmt.query(params![sql_floor])?;
+        let mut dictations = 0usize;
+        let mut words = 0usize;
+        let mut audio_ms = 0u64;
+        while let Some(r) = rows.next()? {
+            let created_at: String = r.get(0)?;
+            let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&created_at) else {
+                continue;
+            };
+            if ts < since_dt {
+                continue;
+            }
+            let raw: String = r.get(1)?;
+            let edited: Option<String> = r.get(2)?;
+            let dur: i64 = r.get(3)?;
+            dictations += 1;
+            words += count_words(edited.as_deref().unwrap_or(&raw));
+            audio_ms = audio_ms.saturating_add(dur.max(0) as u64);
+        }
+
+        Ok(DashboardSummary {
+            dictations,
+            words,
+            audio_ms,
+            recent,
+        })
     }
 
     pub fn delete_history(&self, id: &str) -> R<bool> {
@@ -283,11 +403,11 @@ impl Store {
 
     pub fn search_history(&self, query: &str, limit: usize) -> R<Vec<HistoryEntry>> {
         let conn = self.conn.lock().unwrap();
-        let needle = format!("%{}%", query.trim().to_lowercase());
+        let needle = escape_like_pattern(query);
         let mut stmt = conn.prepare(
             "SELECT id, created_at, raw_transcript, edited_text, duration_ms, language
              FROM history
-             WHERE lower(raw_transcript) LIKE ?1 OR lower(coalesce(edited_text, '')) LIKE ?1
+             WHERE lower(raw_transcript) LIKE ?1 ESCAPE '\\' OR lower(coalesce(edited_text, '')) LIKE ?1 ESCAPE '\\'
              ORDER BY created_at DESC, rowid DESC
              LIMIT ?2",
         )?;
@@ -396,36 +516,19 @@ impl Store {
 
     pub fn list_vocab_words(&self, status_filter: Option<&str>) -> R<Vec<VocabWord>> {
         let conn = self.conn.lock().unwrap();
-        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<VocabWord> {
-            Ok(VocabWord {
-                word: r.get(0)?,
-                lemma: r.get(1)?,
-                pos: r.get(2)?,
-                definition: r.get(3)?,
-                register: r.get(4)?,
-                example: r.get(5)?,
-                original_phrase: r.get(6)?,
-                reason: r.get(7)?,
-                differences: r.get(8)?,
-                status: r.get(9)?,
-                practice_count: r.get::<_, i64>(10)? as u32,
-                updated_at: r.get(11)?,
-                ai_example: r.get(12)?,
-            })
-        };
         if let Some(st) = status_filter {
             let mut stmt = conn.prepare(
                 "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
                  FROM vocab_words WHERE status = ?1 ORDER BY updated_at DESC, rowid",
             )?;
-            let rows = stmt.query_map(params![st], map_row)?;
+            let rows = stmt.query_map(params![st], map_vocab_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         } else {
             let mut stmt = conn.prepare(
                 "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
                  FROM vocab_words ORDER BY updated_at DESC, rowid",
             )?;
-            let rows = stmt.query_map([], map_row)?;
+            let rows = stmt.query_map([], map_vocab_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         }
     }
@@ -437,54 +540,22 @@ impl Store {
                 "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
                  FROM vocab_words WHERE lower(word) = lower(?1)",
                 params![word],
-                |r| {
-                    Ok(VocabWord {
-                        word: r.get(0)?,
-                        lemma: r.get(1)?,
-                        pos: r.get(2)?,
-                        definition: r.get(3)?,
-                        register: r.get(4)?,
-                        example: r.get(5)?,
-                        original_phrase: r.get(6)?,
-                        reason: r.get(7)?,
-                        differences: r.get(8)?,
-                        status: r.get(9)?,
-                        practice_count: r.get::<_, i64>(10)? as u32,
-                        updated_at: r.get(11)?,
-                ai_example: r.get(12)?,
-                    })
-                },
+                map_vocab_row,
             )
             .optional()?)
     }
 
     pub fn search_vocab_words(&self, query: &str, limit: usize) -> R<Vec<VocabWord>> {
         let conn = self.conn.lock().unwrap();
-        let needle = format!("%{}%", query.trim().to_lowercase());
+        let needle = escape_like_pattern(query);
         let mut stmt = conn.prepare(
             "SELECT word, lemma, pos, definition, register, example, original_phrase, reason, differences, status, practice_count, updated_at, ai_example
              FROM vocab_words
-             WHERE lower(word) LIKE ?1 OR lower(definition) LIKE ?1 OR lower(reason) LIKE ?1
+             WHERE lower(word) LIKE ?1 ESCAPE '\\' OR lower(definition) LIKE ?1 ESCAPE '\\' OR lower(reason) LIKE ?1 ESCAPE '\\'
              ORDER BY updated_at DESC
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![needle, limit as i64], |r| {
-            Ok(VocabWord {
-                word: r.get(0)?,
-                lemma: r.get(1)?,
-                pos: r.get(2)?,
-                definition: r.get(3)?,
-                register: r.get(4)?,
-                example: r.get(5)?,
-                original_phrase: r.get(6)?,
-                reason: r.get(7)?,
-                differences: r.get(8)?,
-                status: r.get(9)?,
-                practice_count: r.get::<_, i64>(10)? as u32,
-                updated_at: r.get(11)?,
-                ai_example: r.get(12)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![needle, limit as i64], map_vocab_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -511,29 +582,54 @@ impl Store {
     }
 
     pub fn recent_history_for_vocab(&self, limit: usize) -> R<Vec<HistoryEntry>> {
-        let reset_at = self.get_meta("vocab_reset_at")?;
-        let cutoff = reset_at.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, created_at, raw_transcript, duration_ms, language
-             FROM history ORDER BY created_at DESC, rowid DESC"
-        )?;
-        let mut rows = stmt.query([])?;
+        let reset_at: Option<String> = conn
+            .query_row("SELECT value FROM kv_meta WHERE key = 'vocab_reset_at'", [], |r| r.get(0))
+            .optional()?;
+        let cutoff = reset_at.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
         let mut entries = Vec::new();
-        while entries.len() < limit {
-            let Some(row) = rows.next()? else { break };
-            let created_at: String = row.get(1)?;
-            if let Some(reset) = &reset_at {
+        if let Some(reset) = &reset_at {
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, raw_transcript, duration_ms, language
+                 FROM history ORDER BY created_at DESC, rowid DESC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while entries.len() < limit {
+                let Some(row) = rows.next()? else { break };
+                let created_at: String = row.get(1)?;
                 let after_reset = match (chrono::DateTime::parse_from_rfc3339(&created_at), cutoff) {
                     (Ok(ts), Some(cut)) => ts > cut,
                     _ => &created_at > reset,
                 };
-                if !after_reset { continue; }
+                if !after_reset {
+                    continue;
+                }
+                entries.push(HistoryEntry {
+                    id: row.get(0)?,
+                    created_at,
+                    raw_transcript: row.get(2)?,
+                    edited_text: None,
+                    duration_ms: row.get::<_, i64>(3)? as u64,
+                    language: row.get(4)?,
+                });
             }
-            entries.push(HistoryEntry {
-                id: row.get(0)?, created_at, raw_transcript: row.get(2)?, edited_text: None,
-                duration_ms: row.get::<_, i64>(3)? as u64, language: row.get(4)?,
-            });
+        } else {
+            let sql_limit = (limit.min(i64::MAX as usize)) as i64;
+            let mut stmt = conn.prepare(
+                "SELECT id, created_at, raw_transcript, duration_ms, language
+                 FROM history ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![sql_limit], |row| {
+                Ok(HistoryEntry {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    raw_transcript: row.get(2)?,
+                    edited_text: None,
+                    duration_ms: row.get::<_, i64>(3)? as u64,
+                    language: row.get(4)?,
+                })
+            })?;
+            entries = rows.collect::<Result<_, _>>()?;
         }
         Ok(entries)
     }
@@ -645,7 +741,7 @@ impl Store {
                 updated_at: now,
             });
         }
-        let new_id = format!("snip-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+        let new_id = next_row_id("snip");
         conn.execute(
             "INSERT INTO snippets (id, trigger, expansion, enabled, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -725,7 +821,7 @@ impl Store {
                 updated_at: now,
             });
         }
-        let new_id = format!("dict-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+        let new_id = next_row_id("dict");
         conn.execute(
             "INSERT INTO personal_dictionary (id, spoken, term, enabled, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -790,6 +886,15 @@ pub struct VocabWord {
     pub status: String,
     pub practice_count: u32,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardSummary {
+    pub dictations: usize,
+    pub words: usize,
+    pub audio_ms: u64,
+    pub recent: Vec<HistoryEntry>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -983,5 +1088,30 @@ mod tests {
         assert!(!d2_upd.enabled);
         assert!(s.delete_dictionary_entry(&d1.id).unwrap());
         assert!(s.delete_dictionary_entry(&d2.id).unwrap());
+    }
+
+    #[test]
+    fn like_search_escapes_wildcards_and_dashboard_summary_counts_correctly() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_history(&entry("old", "2026-10-13T10:00:00Z", "yesterday words here")).unwrap();
+        s.insert_history(&entry("p1", "2026-10-14T08:00:00Z", "discount 50% off")).unwrap();
+        s.insert_history(&entry("p2", "2026-10-14T09:00:00Z", "plain five zero zero")).unwrap();
+        s.set_edit("p2", Some("one two three four")).unwrap();
+
+        let hits = s.search_history("50%", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "p1");
+
+        let sum = s.dashboard_summary("2026-10-14T00:00:00Z", 2).unwrap();
+        assert_eq!(sum.dictations, 2);
+        assert_eq!(sum.words, 7); // "discount 50% off" (3) + edited "one two three four" (4)
+        assert_eq!(sum.audio_ms, 2400);
+        assert_eq!(sum.recent.len(), 2);
+        assert_eq!(sum.recent[0].id, "p2");
+
+        // Rapid consecutive inserts never collide on IDs.
+        let a = s.upsert_snippet(None, "trig1", "exp1", true).unwrap();
+        let b = s.upsert_snippet(None, "trig2", "exp2", true).unwrap();
+        assert_ne!(a.id, b.id);
     }
 }

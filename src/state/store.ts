@@ -78,6 +78,7 @@ interface AppState {
 
 let nextToastId = 1;
 let nextVoicePromptId = 1;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 const TOAST_MS = 2600;
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -143,11 +144,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSnapshot: (snapshot) => set({ snapshot }),
   pushToast: (text, tone = "ok") => {
     const id = nextToastId++;
+    if (toastTimer !== null) clearTimeout(toastTimer);
     // One message at a time reads better than a stack; the newest replaces the rest.
     set({ toasts: [{ id, text, tone }] });
-    setTimeout(() => get().dismissToast(id), tone === "error" ? TOAST_MS * 2 : TOAST_MS);
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      get().dismissToast(id);
+    }, tone === "error" ? TOAST_MS * 2 : TOAST_MS);
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) =>
+    set((s) => {
+      if (toastTimer !== null && s.toasts.some((t) => t.id === id)) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      return { toasts: s.toasts.filter((t) => t.id !== id) };
+    }),
 }));
 
 /** Show a short confirmation ("Copied") from anywhere. */

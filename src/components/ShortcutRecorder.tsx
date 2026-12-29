@@ -90,6 +90,8 @@ export function ShortcutRecorder({
       (e) => setPhase({ kind: "refused", reason: errorText(e), keys: shortcut }),
     );
   };
+  const saveRef = useRef(save);
+  saveRef.current = save;
 
   const close = () => {
     if (unlisten.current || phase.kind !== "closed") {
@@ -98,6 +100,8 @@ export function ShortcutRecorder({
     }
     setPhase({ kind: "closed" });
   };
+  const closeRef = useRef(close);
+  closeRef.current = close;
 
   // Listen for physical keyboard events in the DOM while recording
   useEffect(() => {
@@ -115,7 +119,7 @@ export function ShortcutRecorder({
 
       // Escape on its own cancels recording (unless Cancel shortcut itself is being recorded)
       if (e.code === "Escape" && role !== "cancel" && heldCodes.current.size === 0) {
-        close();
+        closeRef.current();
         return;
       }
 
@@ -158,7 +162,7 @@ export function ShortcutRecorder({
         if (res.shortcut) {
           stopListening();
           core.cancelShortcutCapture().catch(() => {});
-          save(res.shortcut);
+          saveRef.current(res.shortcut);
         }
       }
     };

@@ -78,6 +78,7 @@ export function Select({
   }, [open]);
 
   useEffect(() => {
+    if (!open) return;
     list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active, open]);
 

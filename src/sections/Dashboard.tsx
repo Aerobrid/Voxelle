@@ -4,7 +4,7 @@ import { canCancel, canStart, canStop } from "../ipc/transitions";
 import type { DictationResult } from "../ipc/types";
 import { toast, useAppStore } from "../state/store";
 import { errorText, useCore } from "../state/useCore";
-import { todayStats, wordsPerMinute } from "../state/derive";
+import { wordsPerMinute } from "../state/derive";
 import { VoiceOrb } from "../components/VoiceOrb";
 import { KeyChips } from "../components/ShortcutRecorder";
 import { IconCopy } from "../components/Icons";
@@ -110,21 +110,35 @@ function heroTitle(state: string, micReady: boolean): string {
   }
 }
 
+/** Narrow subscription so only the timer text updates while recording (not the entire Dashboard). */
+function RecordingTimer() {
+  const tenths = useAppStore((st) => Math.floor(st.snapshot.elapsedMs / 100));
+  return <span className="mono">{(tenths / 10).toFixed(1)} s</span>;
+}
+
+function startOfLocalDayIso(): string {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+}
+
 export function Dashboard() {
-  const snapshot = useAppStore((s) => s.snapshot);
-  const coreConnected = useAppStore((s) => s.coreConnected);
-  const lastResult = useAppStore((s) => s.lastResult);
-  const setSection = useAppStore((s) => s.setSection);
-  const [settingsQ] = useCore(() => core.getSettings(), [snapshot.state === "idle"]);
+  const s = useAppStore((st) => st.snapshot.state);
+  const micReady = useAppStore((st) => st.snapshot.micReady);
+  const snapMessage = useAppStore((st) => st.snapshot.message);
+  const generation = useAppStore((st) => st.snapshot.generation);
+  const coreConnected = useAppStore((st) => st.coreConnected);
+  const lastResult = useAppStore((st) => st.lastResult);
+  const setSection = useAppStore((st) => st.setSection);
+  const [settingsQ] = useCore(() => core.getSettings(), []);
   const [modelsQ] = useCore(() => core.listModels(), []);
-  const [historyQ] = useCore(() => core.getHistory(), [lastResult]);
+  const [summaryQ] = useCore(() => core.getDashboardSummary(startOfLocalDayIso(), 3), [lastResult]);
   const [error, setError] = useState<string | null>(null);
   const orbRef = useRef<HTMLButtonElement>(null);
 
   // Clear stale UI errors when a new session starts (including via global hotkey).
   useEffect(() => {
     setError(null);
-  }, [snapshot.generation]);
+  }, [generation]);
 
   const run = (p: Promise<unknown>) => {
     setError(null);
@@ -136,8 +150,7 @@ export function Dashboard() {
 
   const selected = modelsQ.status === "ok" ? modelsQ.data.find((m) => m.selected) : undefined;
   const anyInstalled = modelsQ.status === "ok" && modelsQ.data.some((m) => m.installed);
-  const s = snapshot.state;
-  const stats = historyQ.status === "ok" ? todayStats(historyQ.data) : null;
+  const stats = summaryQ.status === "ok" ? summaryQ.data : null;
   const settings = settingsQ.status === "ok" ? settingsQ.data : null;
   const pace = stats ? wordsPerMinute(stats.words, stats.audioMs) : null;
 
@@ -195,15 +208,16 @@ export function Dashboard() {
       <div className="hero">
         <VoiceOrb
           buttonRef={orbRef}
-          snapshot={snapshot}
+          state={s}
+          micReady={micReady}
           disabled={!coreConnected || !(canStart(s) || canStop(s))}
           onClick={orbClick}
           label={canStop(s) ? "Stop and transcribe" : "Start dictation"}
         />
-        <div className="hero__title">{heroTitle(s, snapshot.micReady)}</div>
+        <div className="hero__title">{heroTitle(s, micReady)}</div>
         {s === "recording" ? (
           <p className="hero__hint">
-            <span className="mono">{(snapshot.elapsedMs / 1000).toFixed(1)} s</span>
+            <RecordingTimer />
             <button className="btn btn--ghost btn--sm" disabled={!canCancel(s)} onClick={() => run(core.cancelDictation())}>
               Cancel
             </button>
@@ -223,10 +237,10 @@ export function Dashboard() {
             ) : null}
           </p>
         ) : null}
-        {snapshot.message && (
-          <p className={`hero__msg ${s === "failed" ? "error" : "muted"}`}>{snapshot.message}</p>
+        {snapMessage && (
+          <p className={`hero__msg ${s === "failed" ? "error" : "muted"}`}>{snapMessage}</p>
         )}
-        {error && error !== snapshot.message && <p className="hero__msg error">{error}</p>}
+        {error && error !== snapMessage && <p className="hero__msg error">{error}</p>}
       </div>
 
       <div className="stats">
@@ -246,7 +260,7 @@ export function Dashboard() {
 
       {lastResult && <LastResult result={lastResult} onStats={() => setSection("stats")} />}
 
-      {historyQ.status === "ok" && historyQ.data.length > 0 && !lastResult && (
+      {stats && stats.recent.length > 0 && !lastResult && (
         <section className="section">
           <div className="section__head">
             <h2>Recent</h2>
@@ -254,7 +268,7 @@ export function Dashboard() {
               View all
             </button>
           </div>
-          {historyQ.data.slice(0, 3).map((e) => (
+          {stats.recent.map((e) => (
             <div className="entry entry--compact" key={e.id}>
               <span className="entry__time">
                 {new Date(e.createdAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}

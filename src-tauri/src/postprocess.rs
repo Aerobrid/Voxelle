@@ -154,56 +154,80 @@ fn is_boundary_char(ch: Option<char>) -> bool {
     }
 }
 
-fn replace_phrase_ci(input: &str, pattern_lc: &str, replacement: &str, cap_at_sentence_start: bool) -> String {
-    if pattern_lc.is_empty() || !input.is_ascii() && pattern_lc.len() > input.len() {
-        // Proceed cleanly: `to_ascii_lowercase()` preserves UTF-8 byte offsets identically.
-    }
-    if pattern_lc.is_empty() {
-        return input.to_string();
-    }
-    let hay_lc = input.to_ascii_lowercase();
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-
-    while cursor < input.len() {
-        let Some(rel) = hay_lc[cursor..].find(pattern_lc) else {
-            out.push_str(&input[cursor..]);
-            break;
-        };
-        let start = cursor + rel;
-        let end = start + pattern_lc.len();
-        if !input.is_char_boundary(start) || !input.is_char_boundary(end) {
-            out.push_str(&input[cursor..start + 1]);
-            cursor = start + 1;
-            continue;
-        }
-        let prev = input[..start].chars().next_back();
-        let next = input[end..].chars().next();
-        if is_boundary_char(prev) && is_boundary_char(next) {
-            out.push_str(&input[cursor..start]);
-            let at_sentence_start = out.trim().is_empty()
-                || out.trim_end().ends_with(['.', '!', '?', '\n']);
-            if cap_at_sentence_start && at_sentence_start {
-                out.push_str(&capitalize_leading(replacement));
-            } else {
-                out.push_str(replacement);
-            }
-            cursor = end;
-        } else {
-            out.push_str(&input[cursor..end]);
-            cursor = end;
-        }
-    }
-    out
+struct MatchRule<'a> {
+    pattern_lc: String,
+    replacement: &'a str,
+    cap_at_sentence_start: bool,
+    strip_trailing_dot: bool,
 }
 
-/// Apply personal dictionary spelling corrections & spoken-to-written replacements.
+/// Single-pass leftmost-longest phrase replacer over `input`. Replaces each matched span once so
+/// one rule's expansion can never be re-matched and corrupted by a later rule.
+/// `to_ascii_lowercase()` preserves UTF-8 byte indices 1-to-1.
+fn apply_rules_single_pass(input: &str, rules: &[MatchRule<'_>]) -> (String, bool) {
+    if rules.is_empty() || input.is_empty() {
+        return (input.to_string(), false);
+    }
+    let hay_lc = input.to_ascii_lowercase();
+    let hay_bytes = hay_lc.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let mut changed = false;
+
+    while cursor < input.len() {
+        let mut best: Option<(&MatchRule<'_>, usize)> = None;
+        let prev = input[..cursor].chars().next_back();
+        if is_boundary_char(prev) {
+            for rule in rules {
+                let pat = rule.pattern_lc.as_bytes();
+                if pat.is_empty() || cursor + pat.len() > hay_bytes.len() {
+                    continue;
+                }
+                if !hay_bytes[cursor..].starts_with(pat) {
+                    continue;
+                }
+                let end = cursor + pat.len();
+                if !input.is_char_boundary(end) {
+                    continue;
+                }
+                let next = input[end..].chars().next();
+                if is_boundary_char(next) {
+                    if best.is_none_or(|(b, _)| pat.len() > b.pattern_lc.len()) {
+                        best = Some((rule, end));
+                    }
+                }
+            }
+        }
+        if let Some((rule, end)) = best {
+            let at_sentence_start = out.trim().is_empty()
+                || out.trim_end().ends_with(['.', '!', '?', '\n']);
+            if rule.cap_at_sentence_start && at_sentence_start {
+                out.push_str(&capitalize_leading(rule.replacement));
+            } else {
+                out.push_str(rule.replacement);
+            }
+            if rule.strip_trailing_dot && input[end..].starts_with('.') {
+                cursor = end + 1;
+            } else {
+                cursor = end;
+            }
+            changed = true;
+        } else {
+            let ch = input[cursor..].chars().next().unwrap();
+            out.push(ch);
+            cursor += ch.len_utf8();
+        }
+    }
+    (out, changed)
+}
+
+/// Apply personal dictionary spelling corrections & spoken-to-written replacements in a single
+/// pass so expansions never cascade into other rules.
 pub fn apply_dictionary(input: &str, rules: &[DictionaryRule]) -> String {
     if input.trim().is_empty() || rules.is_empty() {
         return input.to_string();
     }
-    // Expand into ordered (pattern_lc, replacement, cap_at_sentence_start) longest-first.
-    let mut expanded: Vec<(String, &str, bool)> = Vec::new();
+    let mut expanded: Vec<MatchRule<'_>> = Vec::new();
     for r in rules {
         let term = r.term.trim();
         if term.is_empty() {
@@ -211,33 +235,53 @@ pub fn apply_dictionary(input: &str, rules: &[DictionaryRule]) -> String {
         }
         let spoken = r.spoken.trim();
         if !spoken.is_empty() {
-            expanded.push((spoken.to_ascii_lowercase(), term, true));
+            expanded.push(MatchRule {
+                pattern_lc: spoken.to_ascii_lowercase(),
+                replacement: term,
+                cap_at_sentence_start: true,
+                strip_trailing_dot: false,
+            });
         } else {
             let lc = term.to_ascii_lowercase();
-            expanded.push((lc.clone(), term, false));
+            expanded.push(MatchRule {
+                pattern_lc: lc.clone(),
+                replacement: term,
+                cap_at_sentence_start: false,
+                strip_trailing_dot: false,
+            });
             if lc.contains(' ') || lc.contains('-') {
                 let hyphen = lc.replace(' ', "-");
                 if hyphen != lc {
-                    expanded.push((hyphen, term, false));
+                    expanded.push(MatchRule {
+                        pattern_lc: hyphen,
+                        replacement: term,
+                        cap_at_sentence_start: false,
+                        strip_trailing_dot: false,
+                    });
                 }
                 let spaced = lc.replace('-', " ");
                 if spaced != lc {
-                    expanded.push((spaced, term, false));
+                    expanded.push(MatchRule {
+                        pattern_lc: spaced,
+                        replacement: term,
+                        cap_at_sentence_start: false,
+                        strip_trailing_dot: false,
+                    });
                 }
                 let collapsed = lc.replace([' ', '-'], "");
                 if collapsed.len() >= 6 {
-                    expanded.push((collapsed, term, false));
+                    expanded.push(MatchRule {
+                        pattern_lc: collapsed,
+                        replacement: term,
+                        cap_at_sentence_start: false,
+                        strip_trailing_dot: false,
+                    });
                 }
             }
         }
     }
-    expanded.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-
-    let mut text = input.to_string();
-    for (pat, rep, cap_start) in expanded {
-        text = replace_phrase_ci(&text, &pat, rep, cap_start);
-    }
-    text
+    expanded.sort_by(|a, b| b.pattern_lc.len().cmp(&a.pattern_lc.len()));
+    apply_rules_single_pass(input, &expanded).0
 }
 
 /// Normalize spacing and strip trailing utterance punctuation for exact snippet trigger matching.
@@ -249,7 +293,8 @@ fn normalize_trigger_candidate(text: &str) -> String {
     trimmed.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()
 }
 
-/// Expand saved voice snippets either as an exact full-utterance trigger or inline within prose.
+/// Expand saved voice snippets either as an exact full-utterance trigger or inline within prose
+/// in a single pass (so an expansion never re-triggers another snippet).
 pub fn apply_snippets(input: &str, rules: &[SnippetRule]) -> SnippetMatch {
     if input.trim().is_empty() || rules.is_empty() {
         return SnippetMatch::Unchanged(input.to_string());
@@ -268,63 +313,30 @@ pub fn apply_snippets(input: &str, rules: &[SnippetRule]) -> SnippetMatch {
         }
     }
 
-    let mut text = input.to_string();
-    let mut changed = false;
-    for r in &sorted {
-        let pat_lc = r.trigger.trim().to_ascii_lowercase();
-        let rep = r.expansion.trim();
-        let next = replace_snippet_inline(&text, &pat_lc, rep);
-        if next != text {
-            changed = true;
-            text = next;
-        }
-    }
+    let match_rules: Vec<MatchRule<'_>> = sorted
+        .into_iter()
+        .map(|r| {
+            let expansion = r.expansion.trim();
+            let strip_trailing_dot = expansion.ends_with(['.', '!', '?'])
+                || expansion.contains("http://")
+                || expansion.contains("https://")
+                || expansion.ends_with(".com")
+                || expansion.contains('@');
+            MatchRule {
+                pattern_lc: r.trigger.trim().to_ascii_lowercase(),
+                replacement: expansion,
+                cap_at_sentence_start: false,
+                strip_trailing_dot,
+            }
+        })
+        .collect();
+
+    let (text, changed) = apply_rules_single_pass(input, &match_rules);
     if changed {
         SnippetMatch::Expanded(text)
     } else {
         SnippetMatch::Unchanged(text)
     }
-}
-
-fn replace_snippet_inline(input: &str, pattern_lc: &str, expansion: &str) -> String {
-    let hay_lc = input.to_ascii_lowercase();
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-    let strip_trailing_dot = expansion.ends_with(['.', '!', '?'])
-        || expansion.contains("http://")
-        || expansion.contains("https://")
-        || expansion.ends_with(".com")
-        || expansion.contains('@');
-
-    while cursor < input.len() {
-        let Some(rel) = hay_lc[cursor..].find(pattern_lc) else {
-            out.push_str(&input[cursor..]);
-            break;
-        };
-        let start = cursor + rel;
-        let end = start + pattern_lc.len();
-        if !input.is_char_boundary(start) || !input.is_char_boundary(end) {
-            out.push_str(&input[cursor..start + 1]);
-            cursor = start + 1;
-            continue;
-        }
-        let prev = input[..start].chars().next_back();
-        let next = input[end..].chars().next();
-        if is_boundary_char(prev) && is_boundary_char(next) {
-            out.push_str(&input[cursor..start]);
-            out.push_str(expansion);
-            // Don't let Whisper append a stray '.' directly onto an inserted URL/email/sentence.
-            if strip_trailing_dot && input[end..].starts_with('.') {
-                cursor = end + 1;
-            } else {
-                cursor = end;
-            }
-        } else {
-            out.push_str(&input[cursor..end]);
-            cursor = end;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -424,6 +436,24 @@ mod tests {
         assert_eq!(
             apply_snippets("Hey, use my referral.", &rules),
             SnippetMatch::Expanded("Hey, use Check this out: https://example.com/ref".into())
+        );
+    }
+
+    #[test]
+    fn dictionary_and_snippets_do_not_cascade_into_other_rules() {
+        let dict = vec![
+            DictionaryRule { spoken: "nyc".into(), term: "New York City".into() },
+            DictionaryRule { spoken: "city".into(), term: "Town".into() },
+        ];
+        assert_eq!(apply_dictionary("visit nyc and the city", &dict), "visit New York City and the Town");
+
+        let snippets = vec![
+            SnippetRule { trigger: "my link".into(), expansion: "https://example.com/email".into() },
+            SnippetRule { trigger: "email".into(), expansion: "me@example.com".into() },
+        ];
+        assert_eq!(
+            apply_snippets("open my link or email.", &snippets),
+            SnippetMatch::Expanded("open https://example.com/email or me@example.com".into())
         );
     }
 }

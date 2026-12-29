@@ -50,6 +50,10 @@ struct Shared {
     first_audio_ms: AtomicU64,
 }
 
+/// Pre-allocate a few seconds of capture buffer off the realtime audio thread to avoid
+/// reallocations (and potential xruns) during the start of normal dictations.
+const PREALLOC_RECORDING_SECS: usize = 5;
+
 impl Shared {
     fn new() -> Self {
         Self {
@@ -68,8 +72,15 @@ impl Shared {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    fn begin_recording(&self) {
-        self.buffer.lock().unwrap().clear();
+    fn begin_recording(&self, sample_rate: u32) {
+        let mut buf = self.buffer.lock().unwrap();
+        buf.clear();
+        let target = (sample_rate as usize).saturating_mul(PREALLOC_RECORDING_SECS);
+        let cap = buf.capacity();
+        if cap < target {
+            buf.reserve(target - cap);
+        }
+        drop(buf);
         self.first_audio_ms.store(NO_AUDIO, Ordering::SeqCst);
         self.recording_started_ms.store(self.now_ms(), Ordering::SeqCst);
         self.recording.store(true, Ordering::SeqCst);
@@ -267,7 +278,19 @@ fn invalidate_stale_idle(current: &mut Option<OpenStreamState>) {
         current_default.is_some() && current_default != open.resolved_id
     };
     if stale {
-        close_current(current);
+        // Re-check idleness while holding `closed` so a concurrent `reuse()` starting a new
+        // recording during `pick_device` is never torn down mid-dictation.
+        let still_idle = {
+            let mut closed = open.shared.closed.lock().unwrap();
+            let idle = !open.shared.recording.load(Ordering::SeqCst);
+            if idle {
+                *closed = true;
+            }
+            idle
+        };
+        if still_idle {
+            close_current(current);
+        }
     }
 }
 
@@ -376,7 +399,7 @@ fn open_with_config(
         other => return Err(AudioError::Unavailable(format!("unsupported sample format {other}"))),
     }
     .map_err(map_err)?;
-    shared.begin_recording(); // before play(): the first callback already belongs to the recording
+    shared.begin_recording(config.sample_rate); // before play(): the first callback already belongs to the recording
     if let Err(e) = stream.play() {
         shared.recording.store(false, Ordering::SeqCst);
         return Err(map_err(e));
@@ -635,7 +658,7 @@ impl CpalCapture {
         if *closed || service().send(Cmd::Busy).is_err() {
             return false;
         }
-        active.shared.begin_recording();
+        active.shared.begin_recording(active.sample_rate);
         true
     }
 

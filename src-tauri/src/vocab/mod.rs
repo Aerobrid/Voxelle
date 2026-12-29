@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -172,6 +172,26 @@ const FILLER_TERMS: &[&str] = &[
     "literally",
 ];
 
+fn stop_words() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| STOP_WORDS.iter().copied().collect())
+}
+
+fn topic_noise_words() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| TOPIC_NOISE_WORDS.iter().copied().collect())
+}
+
+fn vague_words() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| VAGUE_WORDS.iter().copied().collect())
+}
+
+fn filler_terms() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| FILLER_TERMS.iter().copied().collect())
+}
+
 fn tokenize(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphabetic() && c != '\'')
         .map(|w| w.trim_matches('\'').to_ascii_lowercase())
@@ -179,73 +199,83 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn split_sentences(text: &str) -> Vec<String> {
+fn split_sentences(text: &str) -> impl Iterator<Item = &str> {
     text.split(['.', '!', '?', '\n'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// Pure deterministic speech profile & habits report from retained transcripts.
 pub fn analyze_history(entries: &[HistoryEntry]) -> SpeechCoachReport {
+    let stops = stop_words();
+    let fillers = filler_terms();
+    let vagues = vague_words();
+
     let mut total_words = 0usize;
-    let mut word_counts: HashMap<String, usize> = HashMap::new();
-    let mut all_vocab: HashSet<String> = HashSet::new();
-    let mut filler_counts: HashMap<String, usize> = HashMap::new();
-    let mut vague_counts: HashMap<String, usize> = HashMap::new();
+    // Count every token once here, then derive top_words / fillers / vague_words without cloning
+    // each word string into four separate hash tables.
+    let mut all_counts: HashMap<String, usize> = HashMap::new();
     let mut bigram_counts: HashMap<String, usize> = HashMap::new();
     let mut sentence_lengths: Vec<usize> = Vec::new();
 
     for entry in entries {
         // Always analyze the user's actual spoken words, never AI rewrites or translated edits.
-        let text = &entry.raw_transcript;
-        for sent in split_sentences(text) {
-            let tokens = tokenize(&sent);
+        for sent in split_sentences(&entry.raw_transcript) {
+            let tokens = tokenize(sent);
             if tokens.is_empty() {
                 continue;
             }
             sentence_lengths.push(tokens.len());
             total_words += tokens.len();
-            for w in &tokens {
-                all_vocab.insert(w.clone());
-                if FILLER_TERMS.contains(&w.as_str()) {
-                    *filler_counts.entry(w.clone()).or_default() += 1;
-                }
-                if VAGUE_WORDS.contains(&w.as_str()) {
-                    *vague_counts.entry(w.clone()).or_default() += 1;
-                }
-                if w.len() > 2
-                    && !STOP_WORDS.contains(&w.as_str())
-                    && !FILLER_TERMS.contains(&w.as_str())
-                {
-                    *word_counts.entry(w.clone()).or_default() += 1;
+            for pair in tokens.windows(2) {
+                if !stops.contains(pair[0].as_str()) || !stops.contains(pair[1].as_str()) {
+                    let mut phrase = String::with_capacity(pair[0].len() + 1 + pair[1].len());
+                    phrase.push_str(&pair[0]);
+                    phrase.push(' ');
+                    phrase.push_str(&pair[1]);
+                    *bigram_counts.entry(phrase).or_default() += 1;
                 }
             }
-            for pair in tokens.windows(2) {
-                if !STOP_WORDS.contains(&pair[0].as_str())
-                    || !STOP_WORDS.contains(&pair[1].as_str())
-                {
-                    let phrase = format!("{} {}", pair[0], pair[1]);
-                    *bigram_counts.entry(phrase).or_default() += 1;
+            for w in tokens {
+                if let Some(c) = all_counts.get_mut(&w) {
+                    *c += 1;
+                } else {
+                    all_counts.insert(w, 1);
                 }
             }
         }
     }
 
-    let sort_top =
-        |map: HashMap<String, usize>, min_count: usize, limit: usize| -> Vec<CountItem> {
-            let mut items: Vec<CountItem> = map
-                .into_iter()
-                .filter(|(_, c)| *c >= min_count)
-                .map(|(term, count)| CountItem { term, count })
-                .collect();
-            items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.term.cmp(&b.term)));
-            items.truncate(limit);
-            items
-        };
+    let sort_top = |mut items: Vec<CountItem>, min_count: usize, limit: usize| -> Vec<CountItem> {
+        items.retain(|i| i.count >= min_count);
+        items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.term.cmp(&b.term)));
+        items.truncate(limit);
+        items
+    };
 
-    let unique_words = all_vocab.len();
+    let unique_words = all_counts.len();
+    let mut top_words = Vec::new();
+    let mut filler_counts = Vec::new();
+    let mut vague_counts = Vec::new();
+    for (term, count) in all_counts {
+        let key = term.as_str();
+        let is_filler = fillers.contains(key);
+        let is_vague = vagues.contains(key);
+        let is_top = term.len() > 2 && !stops.contains(key) && !is_filler;
+        if is_filler {
+            if is_vague {
+                vague_counts.push(CountItem { term: term.clone(), count });
+            }
+            filler_counts.push(CountItem { term, count });
+        } else if is_vague {
+            if is_top {
+                top_words.push(CountItem { term: term.clone(), count });
+            }
+            vague_counts.push(CountItem { term, count });
+        } else if is_top {
+            top_words.push(CountItem { term, count });
+        }
+    }
     let ttr = if total_words > 0 {
         unique_words as f32 / total_words as f32
     } else {
@@ -259,6 +289,10 @@ pub fn analyze_history(entries: &[HistoryEntry]) -> SpeechCoachReport {
     };
     let min_sentence_words = sentence_lengths.iter().copied().min().unwrap_or(0);
     let max_sentence_words = sentence_lengths.iter().copied().max().unwrap_or(0);
+    let repeated_phrases = bigram_counts
+        .into_iter()
+        .map(|(term, count)| CountItem { term, count })
+        .collect();
 
     SpeechCoachReport {
         transcripts_analyzed: entries.len(),
@@ -271,15 +305,18 @@ pub fn analyze_history(entries: &[HistoryEntry]) -> SpeechCoachReport {
         avg_sentence_words: (avg_sentence_words * 10.0).round() / 10.0,
         min_sentence_words,
         max_sentence_words,
-        top_words: sort_top(word_counts, 1, 10),
+        top_words: sort_top(top_words, 1, 10),
         fillers: sort_top(filler_counts, 1, 10),
         vague_words: sort_top(vague_counts, 1, 10),
-        repeated_phrases: sort_top(bigram_counts, 2, 10),
+        repeated_phrases: sort_top(repeated_phrases, 2, 10),
     }
 }
 
 static BUILTIN_LEXICON_GZ: &[u8] = include_bytes!("builtin_lexicon.tsv.gz");
-static EMBEDDED_DATA: OnceLock<Arc<EmbeddedData>> = OnceLock::new();
+/// Held weakly so the ~25–40 MB parsed thesaurus is freed immediately after discovery finishes
+/// instead of staying pinned in RAM while Voxelle sits idle in the tray.
+static EMBEDDED_DATA: Mutex<Weak<EmbeddedData>> = Mutex::new(Weak::new());
+static BUILTIN_ENTRY_COUNT: OnceLock<usize> = OnceLock::new();
 
 pub struct EmbeddedData {
     pub entries: Vec<LexiconEntry>,
@@ -314,108 +351,129 @@ fn format_definition(raw: &str) -> String {
 }
 
 fn load_embedded_data() -> Arc<EmbeddedData> {
-    EMBEDDED_DATA
-        .get_or_init(|| {
-            let uncommon: HashSet<&str> = include_str!("uncommon-en.txt")
-                .lines()
-                .filter(|line| !line.starts_with('#'))
-                .collect();
-            let mut entries: Vec<LexiconEntry> = Vec::with_capacity(22_100);
-            let mut word_index: HashMap<String, usize> = HashMap::with_capacity(23_000);
+    let mut slot = EMBEDDED_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = slot.upgrade() {
+        return existing;
+    }
+    let data = build_embedded_data();
+    let _ = BUILTIN_ENTRY_COUNT.set(data.entries.len());
+    *slot = Arc::downgrade(&data);
+    data
+}
 
-            let mut decoder = GzDecoder::new(BUILTIN_LEXICON_GZ);
-            let mut tsv = String::new();
-            if decoder.read_to_string(&mut tsv).is_ok() {
-                for line in tsv.lines() {
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let mut cols = line.split('\t');
-                    let Some(word) = cols.next().map(str::trim).filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    let key = word.to_ascii_lowercase();
-                    if word_index.contains_key(&key) {
-                        continue;
-                    }
-                    let pos = cols.next().unwrap_or("").trim().to_string();
-                    let register = cols.next().unwrap_or("everyday").trim().to_string();
-                    let rarity: u8 = cols.next().unwrap_or("40").trim().parse().unwrap_or(40);
-                    let replaces: Vec<String> = cols
-                        .next()
-                        .unwrap_or("")
-                        .split(',')
-                        .map(|s| s.trim().to_ascii_lowercase())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    let contexts: Vec<String> = cols
-                        .next()
-                        .unwrap_or("")
-                        .split(',')
-                        .map(|s| s.trim().to_ascii_lowercase())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    let definition = format_definition(cols.next().unwrap_or(""));
-                    let example = cols.next().unwrap_or("").trim().to_string();
-                    let differences = cols.next().unwrap_or("").trim().to_string();
-                    if definition.is_empty() || replaces.is_empty() {
-                        continue;
-                    }
-                    let idx = entries.len();
-                    word_index.insert(key, idx);
-                    entries.push(LexiconEntry {
-                        word: word.to_string(),
-                        pos,
-                        definition,
-                        register,
-                        replaces,
-                        contexts,
-                        example,
-                        differences,
-                        rarity,
-                        uncommon: uncommon.contains(word),
-                    });
-                }
+fn build_embedded_data() -> Arc<EmbeddedData> {
+    let uncommon: HashSet<&str> = include_str!("uncommon-en.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let mut entries: Vec<LexiconEntry> = Vec::with_capacity(22_100);
+    let mut word_index: HashMap<String, usize> = HashMap::with_capacity(23_000);
+
+    let mut decoder = GzDecoder::new(BUILTIN_LEXICON_GZ);
+    let mut tsv = String::new();
+    if decoder.read_to_string(&mut tsv).is_ok() {
+        for line in tsv.lines() {
+            if line.is_empty() {
+                continue;
             }
-
-            let mut trigger_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(24_000);
-
-            let mut topic_index = HashMap::<String, Vec<usize>>::new();
-            for (idx, e) in entries.iter().enumerate() {
-                for cue in &e.contexts {
-                    if cue.len() > 3
-                        && !STOP_WORDS.contains(&cue.as_str())
-                        && !VAGUE_WORDS.contains(&cue.as_str())
-                        && !TOPIC_NOISE_WORDS.contains(&cue.as_str())
-                    {
-                        topic_index.entry(cue.clone()).or_default().push(idx);
-                    }
-                }
-                for rep in &e.replaces {
-                    trigger_index.entry(rep.clone()).or_default().push(idx);
-                }
+            let mut cols = line.split('\t');
+            let Some(word) = cols.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let key = word.to_ascii_lowercase();
+            if word_index.contains_key(&key) {
+                continue;
             }
-
-            let mut phrase_lengths: Vec<_> = trigger_index
-                .keys()
-                .map(|key| key.split_whitespace().count())
-                .filter(|&n| n > 1)
+            let pos = cols.next().unwrap_or("").trim().to_string();
+            let register = cols.next().unwrap_or("everyday").trim().to_string();
+            let rarity: u8 = cols.next().unwrap_or("40").trim().parse().unwrap_or(40);
+            let replaces: Vec<String> = cols
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
                 .collect();
-            phrase_lengths.sort_unstable();
-            phrase_lengths.dedup();
-            Arc::new(EmbeddedData {
-                phrase_lengths,
+            let contexts: Vec<String> = cols
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let definition = format_definition(cols.next().unwrap_or(""));
+            let example = cols.next().unwrap_or("").trim().to_string();
+            let differences = cols.next().unwrap_or("").trim().to_string();
+            if definition.is_empty() || replaces.is_empty() {
+                continue;
+            }
+            let idx = entries.len();
+            word_index.insert(key, idx);
+            entries.push(LexiconEntry {
+                word: word.to_string(),
+                pos,
+                definition,
+                register,
+                replaces,
+                contexts,
+                example,
+                differences,
+                rarity,
+                uncommon: uncommon.contains(word),
+            });
+        }
+    }
 
-                topic_index,
-                entries,
-                word_index,
-                trigger_index,
-            })
-        })
-        .clone()
+    let mut trigger_index: HashMap<String, Vec<usize>> = HashMap::with_capacity(24_000);
+
+    let stops = stop_words();
+    let vagues = vague_words();
+    let noise = topic_noise_words();
+    let mut topic_index = HashMap::<String, Vec<usize>>::new();
+    for (idx, e) in entries.iter().enumerate() {
+        for cue in &e.contexts {
+            if cue.len() > 3
+                && !stops.contains(cue.as_str())
+                && !vagues.contains(cue.as_str())
+                && !noise.contains(cue.as_str())
+            {
+                topic_index.entry(cue.clone()).or_default().push(idx);
+            }
+        }
+        for rep in &e.replaces {
+            trigger_index.entry(rep.clone()).or_default().push(idx);
+        }
+    }
+
+    let mut phrase_lengths: Vec<_> = trigger_index
+        .keys()
+        .map(|key| key.split_whitespace().count())
+        .filter(|&n| n > 1)
+        .collect();
+    phrase_lengths.sort_unstable();
+    phrase_lengths.dedup();
+    Arc::new(EmbeddedData {
+        phrase_lengths,
+        topic_index,
+        entries,
+        word_index,
+        trigger_index,
+    })
 }
 
 impl Lexicon {
+    pub fn builtin_dictionaries() -> Vec<DictionaryFile> {
+        let entry_count = match BUILTIN_ENTRY_COUNT.get().copied() {
+            Some(n) => n,
+            None => load_embedded_data().entries.len(),
+        };
+        vec![DictionaryFile {
+            file_name: "Built-in English Thesaurus (WordNet 3.0)".into(),
+            entry_count,
+            error: None,
+        }]
+    }
+
     pub fn load(_dict_dir: Option<&Path>) -> Self {
         let data = load_embedded_data();
         let files = vec![DictionaryFile {
@@ -717,9 +775,11 @@ pub fn discover_words(
                 continue;
             };
             let tokens = tokenize(sentence);
+            let stops = stop_words();
+            let noise = topic_noise_words();
             let stems: HashSet<_> = tokens
                 .iter()
-                .filter(|t| !STOP_WORDS.contains(&t.as_str()))
+                .filter(|t| !stops.contains(t.as_str()))
                 .flat_map(|t| token_stems(t))
                 .collect();
             let mut triggers: Vec<_> = stems.iter().map(String::as_str).collect();
@@ -764,8 +824,8 @@ pub fn discover_words(
                         .iter()
                         .filter(|c| {
                             c.as_str() != trigger
-                                && !STOP_WORDS.contains(&c.as_str())
-                                && !TOPIC_NOISE_WORDS.contains(&c.as_str())
+                                && !stops.contains(c.as_str())
+                                && !noise.contains(c.as_str())
                                 && stems.contains(*c)
                         })
                         .count();

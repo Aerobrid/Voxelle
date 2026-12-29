@@ -240,7 +240,8 @@ fn type_unicode(text: &str) -> Result<(), TypeError> {
         inputs.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
     }
     // Chunk so very long bursts don't overflow slow apps' input queues.
-    for (i, chunk) in inputs.chunks(200).enumerate() {
+    let chunks: Vec<_> = inputs.chunks(200).collect();
+    for (i, chunk) in chunks.iter().enumerate() {
         // SAFETY: `chunk` is a valid slice of INPUT structs for the duration of the call.
         let sent = unsafe { SendInput(chunk.len() as u32, chunk.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != chunk.len() {
@@ -249,7 +250,9 @@ fn type_unicode(text: &str) -> Result<(), TypeError> {
                 reason: format!("Windows accepted {sent} of {} key events", chunk.len()),
             });
         }
-        sleep(Duration::from_millis(2));
+        if i + 1 < chunks.len() {
+            sleep(Duration::from_millis(2));
+        }
     }
     Ok(())
 }
@@ -293,6 +296,9 @@ fn is_handle_format(fmt: u32) -> bool {
         | 0x80 /*OWNERDISPLAY*/ | 0x82 /*DSPBITMAP*/ | 0x83 /*DSPMETAFILEPICT*/ | 0x8E /*DSPENHMETAFILE*/)
 }
 
+/// Guard against OOM if the clipboard holds a massive bitmap or blob during paste save/restore.
+const MAX_SNAPSHOT_FORMAT_BYTES: usize = 64 * 1024 * 1024;
+
 unsafe fn snapshot() -> ClipboardSnapshot {
     let mut formats = Vec::new();
     let mut fmt = EnumClipboardFormats(0);
@@ -301,10 +307,16 @@ unsafe fn snapshot() -> ClipboardSnapshot {
             let h = GetClipboardData(fmt);
             if !h.is_null() {
                 let size = GlobalSize(h);
-                let p = GlobalLock(h) as *const u8;
-                if !p.is_null() {
-                    formats.push((fmt, std::slice::from_raw_parts(p, size).to_vec()));
-                    GlobalUnlock(h);
+                if size <= MAX_SNAPSHOT_FORMAT_BYTES {
+                    let p = GlobalLock(h) as *const u8;
+                    if !p.is_null() {
+                        let mut buf = Vec::new();
+                        if buf.try_reserve_exact(size).is_ok() {
+                            buf.extend_from_slice(std::slice::from_raw_parts(p, size));
+                            formats.push((fmt, buf));
+                        }
+                        GlobalUnlock(h);
+                    }
                 }
             }
         }
@@ -350,7 +362,11 @@ fn set_text(text: &str, privacy: Privacy) -> Result<(), String> {
     // SAFETY: called inside `with_clipboard`.
     unsafe {
         EmptyClipboard();
-        let wide: Vec<u8> = utf16z(text).iter().flat_map(|u| u.to_le_bytes()).collect();
+        let mut wide = Vec::with_capacity((text.len() + 1) * 2);
+        for u in text.encode_utf16() {
+            wide.extend_from_slice(&u.to_le_bytes());
+        }
+        wide.extend_from_slice(&0u16.to_le_bytes());
         put_bytes(CF_UNICODETEXT as u32, &wide)?;
         if privacy == Privacy::Normal {
             return Ok(());
@@ -410,9 +426,12 @@ fn paste(text: &str) -> Result<(), String> {
     sleep(PASTE_SETTLE);
     restore_if_unchanged(saved, ours);
     sent?;
-    if let (Some(b), Some(a)) = (before, uia_focused_value()) {
-        if b == a && !text.trim().is_empty() {
-            return Err("the focused control did not accept the paste".into());
+    // Only re-initialize UIA when the control actually exposed a ValuePattern beforehand.
+    if let Some(b) = before {
+        if let Some(a) = uia_focused_value() {
+            if b == a && !text.trim().is_empty() {
+                return Err("the focused control did not accept the paste".into());
+            }
         }
     }
     Ok(())

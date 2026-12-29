@@ -5,7 +5,25 @@ Status vocabulary (principles.md #8): **implemented** · **experimental** · **p
 observed working by a command that was run. "experimental" = code + unit tests exist, not yet
 observed end-to-end in the running app.
 
-_Last updated: 2026-12-08 (start at sign-in; truthful GPU detection and hardware-change handling; see "2026-12-08" below). Previous: 2026-12-06 audit + hardening pass and UI v3 "graphite" restyle._
+_Last updated: 2026-12-28 (bug fixes, resource reductions, and performance pass; see "2026-12-28" below). Previous: 2026-12-08 start at sign-in + GPU/hardware changes._
+
+## 2026-12-28 bug fixes & performance pass
+Evidence: `cargo test --lib` 160 passed / 0 failed / 2 ignored (zero warnings); `npm test` 36 passed;
+`npm run build` OK (`tsc --noEmit && vite build`); `cargo build --release --features gpu-vulkan` OK
+(zero warnings). Not yet exercised interactively in the running app.
+| Area | Change | Status |
+|---|---|---|
+| Word Coach idle RAM | `EMBEDDED_DATA` changed from `OnceLock<Arc<EmbeddedData>>` to `Mutex<Weak<EmbeddedData>>` (plus cached entry count in `Lexicon::builtin_dictionaries`), freeing the parsed thesaurus immediately after discovery instead of pinning it in tray RAM | fixed (build + unit tests) |
+| Second-pass UI & schema fixes | Fixed double-escaped placeholder `C:\Users\...` and truncated audit log display (now shows all fetched entries inside the scrollable container) in `Assistant.tsx`; cleared stale `llmStatus` when provider/endpoint changes in `Settings.tsx`; aligned MCP `save_vocabulary_word` register enum with real Word Coach registers | fixed (build + unit tests) |
+| Overlay idle CPU | `Overlay.tsx` now runs its 60 ms bar animation interval only while `state === "recording"` (previously ran continuously while hidden/idle) | fixed (build + unit tests) |
+| Recording re-renders & IPC | `Dashboard`, `VoiceOrb`, `Translation`, and `Assistant` use narrow Zustand selectors (only `VoiceOrb` bars and `<RecordingTimer />` update during recording); level monitor matches ~15 Hz (66 ms) and skips Win32 overlay visibility checks per tick | fixed (build + unit tests) |
+| Dashboard data loading | Added `get_dashboard_summary` so Home queries today's stats + latest 3 rows in SQLite instead of transferring the full history table over IPC; moved `get_history`, `clear_history`, `export_history`, `list_models`, `vocab_list`, `vocab_delete_profile`, and `validate_approved_path` off the UI thread | fixed + DB test |
+| Audio capture & resampling | Fixed hotplug `invalidate_stale_idle` race (re-checks idleness under `closed` before closing); pre-reserves 5 s PCM off the realtime callback; caches polyphase sinc tables; added `into_asr_rate()` and single-pass `peak_and_frame_dbfs()` | fixed + unit test |
+| LLM HTTP client | Reuses one lazy shared Tokio runtime + `reqwest::Client` (`no_proxy`, no redirects); caps health-check (2 MB) and error (16 KB) bodies; single-drain zero-copy NDJSON parsing | fixed (build + unit tests) |
+| Post-processing | Single-pass leftmost-longest matcher in `apply_dictionary` and `apply_snippets` prevents expansions from cascading into other rules | fixed + unit test |
+| Storage & models | Escapes SQL `LIKE` wildcards (`\`, `%`, `_`) in history/vocab search; atomic sequence-backed IDs for snippets/dictionary; `LIMIT` on un-reset `recent_history_for_vocab`; single `set_edit` lock; single file open per user model in `models::describe`; `sha256_file` buffer reduced 2 MB -> 256 KB | fixed + unit test |
+| Hotkeys, dictation, insertion, assistant, vocab | Lock-free `AtomicBool` fast paths for `CAPTURE`/`DRAIN` in `WH_KEYBOARD_LL`; fixed `PttPressed` setting `ptt_started` while busy; `preload_selected_model` re-reads latest selection under `asr` lock and skips redundant warmup; `real_time_factor` guards on `!pcm.is_empty()`; `mcpHttpPort` validated in `update_settings`; skipped redundant post-paste UIA COM init and final chunk sleep, bounded clipboard snapshot copies to 64 MB/format, direct UTF-16LE encoding; fixed XML entity double-decoding (`&amp;` last) and PDF stream output cap; `HashSet` lookups and single-map counting in `vocab::analyze_history` | fixed + unit tests |
+| Frontend hygiene | Memoized `History`/`Vocabulary` lists; cached Tauri dynamic imports in `bridge.ts`/`TitleBar.tsx`; `Settings.tsx` avoids no-op `onBlur` writes and skips registry reads on audio hotplug; `ShortcutRecorder.tsx` uses fresh refs in DOM listeners; `store.ts` clears superseded toast timers; `Assistant.tsx` resets invalid port input on blur; `Select.tsx` guards closed `scrollIntoView` | fixed (build + unit tests) |
 
 ## 2026-12-08 start at sign-in + GPU/hardware changes
 Evidence: `cargo test --lib --features gpu-vulkan` 158 passed / 0 failed / 2 ignored; `npm test`

@@ -60,6 +60,12 @@ fn validate_patch_values(patch: &serde_json::Value) -> Result<(), String> {
             return Err(format!("unknown Word Coach style: {reg}"));
         }
     }
+    if let Some(port) = patch.get("mcpHttpPort") {
+        let p = port.as_u64().ok_or("mcpHttpPort must be an integer")?;
+        if p != 0 && !(1024..=65535).contains(&p) {
+            return Err("MCP HTTP port must be 0 (default) or between 1024 and 65535".into());
+        }
+    }
     Ok(())
 }
 
@@ -112,9 +118,14 @@ fn apply_settings_patch(app: &AppHandle, state: &AppState, patch: serde_json::Va
 }
 
 #[tauri::command]
-pub fn list_models(state: State<AppState>) -> Vec<ModelInfo> {
-    let selected = state.settings.lock().unwrap().selected_speech_model_id.clone();
-    models::describe(&state.model_dir(), selected.as_deref(), &|id| state.facts(id))
+pub async fn list_models(app: AppHandle) -> Result<Vec<ModelInfo>, String> {
+    blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let selected = state.settings.lock().unwrap().selected_speech_model_id.clone();
+        Ok(models::describe(&state.model_dir(), selected.as_deref(), &|id| state.facts(id)))
+    })
+    .await
 }
 
 /// Off the UI thread: it checks the model folder and writes SQLite.
@@ -177,8 +188,20 @@ pub async fn asr_capabilities(app: AppHandle) -> Result<Capabilities, String> {
 }
 
 #[tauri::command]
-pub fn get_history(state: State<AppState>) -> Result<Vec<HistoryEntry>, String> {
-    state.store.list_history().map_err(|e| e.to_string())
+pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, String> {
+    let store = state.store.clone();
+    blocking(move || store.list_history().map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn get_dashboard_summary(
+    state: State<'_, AppState>,
+    since_iso: String,
+    recent_limit: Option<usize>,
+) -> Result<crate::storage::db::DashboardSummary, String> {
+    let store = state.store.clone();
+    let limit = recent_limit.unwrap_or(3).min(20);
+    blocking(move || store.dashboard_summary(&since_iso, limit).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -191,29 +214,34 @@ pub fn delete_history_entry(state: State<AppState>, id: String) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn clear_history(state: State<AppState>) -> Result<usize, String> {
-    state.store.clear_history().map_err(|e| e.to_string())
+pub async fn clear_history(state: State<'_, AppState>) -> Result<usize, String> {
+    let store = state.store.clone();
+    blocking(move || store.clear_history().map_err(|e| e.to_string())).await
 }
 
 /// Write all history to a JSON file in the user's Downloads folder and return its path.
 #[tauri::command]
-pub fn export_history(app: AppHandle, state: State<AppState>) -> Result<String, String> {
-    use tauri::Manager;
-    let entries = state.store.list_history().map_err(|e| e.to_string())?;
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let path = dir.join(format!(
-        "voxelle-history-{}.json",
-        chrono::Utc::now().format("%Y%m%d-%H%M%S")
-    ));
-    let json = serde_json::to_string_pretty(&serde_json::json!({
-        "format": "voxelle-history",
-        "version": 1,
-        "exportedAt": chrono::Utc::now().to_rfc3339(),
-        "entries": entries,
-    }))
-    .map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
-    Ok(path.display().to_string())
+pub async fn export_history(app: AppHandle) -> Result<String, String> {
+    blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let entries = state.store.list_history().map_err(|e| e.to_string())?;
+        let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+        let path = dir.join(format!(
+            "voxelle-history-{}.json",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        let json = serde_json::to_string_pretty(&serde_json::json!({
+            "format": "voxelle-history",
+            "version": 1,
+            "exportedAt": chrono::Utc::now().to_rfc3339(),
+            "entries": entries,
+        }))
+        .map_err(|e| e.to_string())?;
+        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        Ok(path.display().to_string())
+    })
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -614,11 +642,12 @@ pub async fn vocab_report(state: State<'_, AppState>) -> Result<crate::vocab::Sp
 }
 
 #[tauri::command]
-pub fn vocab_list(state: State<AppState>, status: Option<String>) -> Result<Vec<crate::storage::db::VocabWord>, String> {
-    state
-        .store
-        .list_vocab_words(status.as_deref())
-        .map_err(|e| e.to_string())
+pub async fn vocab_list(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<crate::storage::db::VocabWord>, String> {
+    let store = state.store.clone();
+    blocking(move || store.list_vocab_words(status.as_deref()).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -666,13 +695,14 @@ pub fn vocab_set_status(state: State<AppState>, word: String, status: String) ->
 }
 
 #[tauri::command]
-pub fn vocab_delete_profile(state: State<AppState>) -> Result<usize, String> {
-    state.store.delete_vocab_profile().map_err(|e| e.to_string())
+pub async fn vocab_delete_profile(state: State<'_, AppState>) -> Result<usize, String> {
+    let store = state.store.clone();
+    blocking(move || store.delete_vocab_profile().map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
 pub async fn vocab_dictionaries() -> Result<Vec<crate::vocab::DictionaryFile>, String> {
-    blocking(|| Ok(crate::vocab::Lexicon::load(None).files)).await
+    blocking(|| Ok(crate::vocab::Lexicon::builtin_dictionaries())).await
 }
 
 #[tauri::command]
@@ -806,8 +836,9 @@ fn open_windows_picker(owner_raw: Option<isize>, folders: bool) -> Result<Vec<St
 
 /// Validate a folder or file path before adding it to `approved_folders`.
 #[tauri::command]
-pub fn validate_approved_path(state: State<AppState>, path: String) -> Result<String, String> {
-    crate::policy::validate_approved_entry(&path, &state.forbidden_roots)
+pub async fn validate_approved_path(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let forbidden = state.forbidden_roots.clone();
+    blocking(move || crate::policy::validate_approved_entry(&path, &forbidden)).await
 }
 
 /// Open the native file manager dialog to pick one or more folders or files for Assistant access.
@@ -1053,6 +1084,9 @@ mod tests {
         assert!(validate_patch_values(&json!({ "aiCleanupMode": "polish" })).is_err());
         assert!(validate_patch_values(&json!({ "aiCleanupMode": 1 })).is_err());
         assert!(validate_patch_values(&json!({ "vocabRegister": "poetic" })).is_err());
+        assert!(validate_patch_values(&json!({ "mcpHttpPort": 80 })).is_err());
+        assert!(validate_patch_values(&json!({ "mcpHttpPort": 3847 })).is_ok());
+        assert!(validate_patch_values(&json!({ "mcpHttpPort": 0 })).is_ok());
         assert!(validate_patch_values(&json!({ "language": "en" })).is_ok());
     }
 }

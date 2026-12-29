@@ -454,11 +454,15 @@ fn extract_docx_xml_text(xml: &str) -> String {
 }
 
 fn decode_xml_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    // Replace &amp; last so sequences like "&amp;lt;" are not double-decoded to "<".
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 fn extract_pdf_text(bytes: &[u8]) -> String {
@@ -514,8 +518,9 @@ fn extract_pdf_text(bytes: &[u8]) -> String {
 }
 
 fn extract_pdf_stream_ops(data: &[u8], out: &mut String) {
+    let cap = MAX_DOC_DECOMPRESSED_BYTES as usize;
     let mut i = 0usize;
-    while i < data.len() {
+    while i < data.len() && out.len() < cap {
         if data[i] == b'(' {
             i += 1;
             let mut text = String::new();
@@ -812,6 +817,7 @@ mod red_team_tests {
         let text = read_readable_file(&docx).unwrap();
         assert!(text.contains("LightDedup Final Report & Results"), "{text}");
         assert!(text.contains("Second paragraph."), "{text}");
+        assert_eq!(decode_xml_entities("&amp;lt;tag&amp;gt; &lt;ok&gt;"), "&lt;tag&gt; <ok>");
 
         use std::io::Write;
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());

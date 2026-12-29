@@ -11,6 +11,7 @@ import type {
   AutostartStatus,
   BenchmarkReport,
   CleanupResult,
+  DashboardSummary,
   DictationResult,
   DictionaryEntry,
   DictionaryFile,
@@ -44,9 +45,22 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+let coreModulePromise: Promise<typeof import("@tauri-apps/api/core")> | null = null;
+let eventModulePromise: Promise<typeof import("@tauri-apps/api/event")> | null = null;
+
+function loadCore() {
+  if (!coreModulePromise) coreModulePromise = import("@tauri-apps/api/core");
+  return coreModulePromise;
+}
+
+function loadEvent() {
+  if (!eventModulePromise) eventModulePromise = import("@tauri-apps/api/event");
+  return eventModulePromise;
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) throw new CoreNotConnected();
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await loadCore();
   return invoke<T>(cmd, args);
 }
 
@@ -55,9 +69,8 @@ export async function onSessionUpdate(
   handler: (snap: SessionSnapshot) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
-  const unlisten = await listen<SessionSnapshot>("session_update", (e) => handler(e.payload));
-  return unlisten;
+  const { listen } = await loadEvent();
+  return listen<SessionSnapshot>("session_update", (e) => handler(e.payload));
 }
 
 /** Subscribe to finished dictations (transcript + insertion outcome + timings). */
@@ -65,7 +78,7 @@ export async function onDictationResult(
   handler: (r: DictationResult) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen<DictationResult>("dictation_result", (e) => handler(e.payload));
 }
 
@@ -74,14 +87,14 @@ export async function onShortcutCapture(
   handler: (u: ShortcutCaptureUpdate) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen<ShortcutCaptureUpdate>("shortcut_capture", (e) => handler(e.payload));
 }
 
 /** Fired by the core when OS audio devices connect, disconnect, or change default. */
 export async function onAudioDevicesChanged(handler: () => void): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen("audio_devices_changed", () => handler());
 }
 
@@ -90,7 +103,7 @@ export async function onModelDownloadProgress(
   handler: (p: DownloadProgress) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen<DownloadProgress>("model_download_progress", (e) => handler(e.payload));
 }
 
@@ -99,7 +112,7 @@ export async function onCleanupResult(
   handler: (e: AsyncCleanupEvent) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen<AsyncCleanupEvent>("cleanup_result", (e) => handler(e.payload));
 }
 
@@ -108,7 +121,7 @@ export async function onTranslationResult(
   handler: (e: TranslationOutput) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen<TranslationOutput>("translation_result", (e) => handler(e.payload));
 }
 
@@ -117,7 +130,7 @@ export async function onAssistantVoicePrompt(
   handler: (prompt: string) => void,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const { listen } = await import("@tauri-apps/api/event");
+  const { listen } = await loadEvent();
   return listen<{ prompt: string }>("assistant_voice_prompt", (e) => handler(e.payload.prompt));
 }
 
@@ -142,6 +155,8 @@ export const core = {
   openModelFolder: () => call<void>("open_model_folder"),
 
   getHistory: () => call<HistoryEntry[]>("get_history"),
+  getDashboardSummary: (sinceIso: string, recentLimit = 3) =>
+    call<DashboardSummary>("get_dashboard_summary", { sinceIso, recentLimit }),
   deleteHistoryEntry: (id: string) => call<void>("delete_history_entry", { id }),
   clearHistory: () => call<number>("clear_history"),
   exportHistory: () => call<string>("export_history"),

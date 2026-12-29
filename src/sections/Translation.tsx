@@ -30,7 +30,7 @@ const TARGET_LANGS = SOURCE_LANGS.filter(([c]) => c !== "auto");
 function TranslationForm({ initial }: { initial: Settings }) {
   const [s, setS] = useState(initial);
   const [caps] = useCore(() => core.asrCapabilities(), []);
-  const snapshot = useAppStore((st) => st.snapshot);
+  const st = useAppStore((s) => s.snapshot.state);
   const sourceText = useAppStore((st) => st.translationSource);
   const setSourceText = useAppStore((st) => st.setTranslationSource);
   const output = useAppStore((st) => st.lastTranslation);
@@ -57,7 +57,6 @@ function TranslationForm({ initial }: { initial: Settings }) {
           ? "No local LLM model configured for this language pair. Set one in Settings (or target English with a multilingual Whisper model)."
           : null;
 
-  const st = snapshot.state;
   const toggleVoiceTranslate = () => {
     if (canStop(st)) {
       core.stopDictation().catch((e) => {

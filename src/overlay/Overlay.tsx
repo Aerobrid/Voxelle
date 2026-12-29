@@ -27,12 +27,17 @@ export function Overlay() {
     };
   }, []);
 
-  // Scroll a short level history across the bars: the waveform motif from the logo, driven by
-  // the real microphone level (no decorative fake motion).
+  // Scroll a short level history across the bars only while actively recording: keeps CPU at 0%
+  // when the overlay is hidden or idle in the tray.
+  const isRecording = snap?.state === "recording";
   useEffect(() => {
+    if (!isRecording) {
+      setBars((b) => (b.every((v) => v <= 0.12) ? b : Array(BAR_COUNT).fill(0.12)));
+      return;
+    }
     const id = window.setInterval(() => setBars((b) => nextBars(b, levelRef.current)), 60);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isRecording]);
 
   if (!snap) return null;
   const label = overlayLabel(snap);
